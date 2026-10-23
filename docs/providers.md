@@ -462,7 +462,7 @@ with sky.Compute(
 
 ## Salad
 
-Salad runs GPU workloads as containers on a distributed network of consumer machines, reached through its container gateway or its SSH relay (`transport`). There is no private network between containers, so a Salad compute is always standalone: task dispatch works, distributed collections and distributed training do not.
+Salad runs GPU workloads as containers on a distributed network of consumer machines, reached through its SSH relay where it answers and its container gateway where it does not (`transport`). There is no private network between containers, so a Salad compute is always standalone: task dispatch works, distributed collections and distributed training do not.
 
 `organization` and `project` are the account's namespace. They are not optional to Salad — only to the constructor, where the environment may answer for them.
 
@@ -501,7 +501,7 @@ with sky.Compute(
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `api_key` | `str or None` | `None` | API key. Falls back to `SALAD_API_KEY`. |
-| `transport` | `"ssh"`, `"gateway"` or `"any"` | `"ssh"` | How a node is reached: Salad's SSH relay, its container gateway, or whichever answers first. |
+| `transport` | `"any"`, `"ssh"` or `"gateway"` | `"any"` | How a node is reached: Salad's SSH relay where it answers and its container gateway where it does not, the relay alone, or the gateway alone. |
 | `ssh_key` | `str or None` | `None` | Private half of the key registered in the portal; required unless `transport` is `"gateway"`. Falls back to the contents of the file `SALAD_SSH_KEY_FILE` names, then of `~/.ssh/id_ed25519`. |
 | `organization` | `str or None` | `None` | Organization name. Falls back to `SALAD_ORGANIZATION`. |
 | `project` | `str or None` | `None` | Project name. Falls back to `SALAD_PROJECT`. |

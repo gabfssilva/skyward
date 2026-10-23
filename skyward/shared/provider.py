@@ -76,6 +76,12 @@ class Machine(Struct, frozen=True):
         count it. It is the number and not the sentence, so that a terminal can
         draw it; the deadline reads it as part of the same token, since an image
         that is 10% pulled and one that is 90% pulled are not the same news.
+    unreachable : str | None
+        Why a pending machine the provider has running cannot be dialled yet, for
+        the providers that try it themselves: each way in that was tried, and how
+        it failed. Prose and not a token — it never moves the deadline, since one
+        failure is worded differently from one try to the next — and it is what a
+        machine given up on is said to have failed at.
     node : str | None
         The claim :meth:`Provider.launch` was handed, read back off the machine —
         a tag, a label, the tail of its name. It is how a machine is matched to
@@ -95,6 +101,7 @@ class Machine(Struct, frozen=True):
     password: str | None = None
     progress: str | None = None
     completion: float | None = None
+    unreachable: str | None = None
     node: str | None = None
 
 

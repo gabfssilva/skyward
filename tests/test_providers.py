@@ -27,7 +27,19 @@ import skyward as sky
 from skyward.core.provider import resolve
 from skyward.providers.registry import REGISTRY
 from skyward.providers.runpod import RunPodProvider, _deploy_input, _machine
-from skyward.providers.salad import BANDWIDTH_CHECK, RELAY_COMMAND, RELAY_SCRIPT, SaladProvider, _Bridge, _first_answering, _one_word, _over_relay, _Relay
+from skyward.providers.salad import (
+    BANDWIDTH_CHECK,
+    RELAY_COMMAND,
+    RELAY_SCRIPT,
+    SaladProvider,
+    _Bridge,
+    _first_answering,
+    _one_word,
+    _over_relay,
+    _Relay,
+    _relay_failure,
+    _Way,
+)
 from skyward.providers.tensordock import TensorDockProvider
 from skyward.server.application import market
 from skyward.server.persistence.db import connect
@@ -854,6 +866,8 @@ def describe_a_salad_node_reached_over_the_relay() -> None:
             try:
                 before = await provider.machines({"compute_id": "cmp_1"})
                 assert before["skyward-cmp-1-aaaa"].state == "pending", "a session that ends before the banner is a container not yet running"
+                ended = f"ssh {relay.where.host}:{relay.where.port}: the session ended before the container's sshd answered"
+                assert before["skyward-cmp-1-aaaa"].unreachable == ended, "and that is what it says"
 
                 relay.container_running = True
                 relay.answer.set()
@@ -865,21 +879,47 @@ def describe_a_salad_node_reached_over_the_relay() -> None:
             finally:
                 await provider.release({"compute_id": "cmp_1"})
 
-    async def it_takes_the_first_way_that_answers() -> None:
-        async def after(delay: float, answer: bool) -> bool:
+    async def it_says_when_salads_ssh_server_never_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+        """On some nodes the relay's port takes the connection and never sends its banner, for as long as the node lives."""
+        monkeypatch.setattr("skyward.providers.salad.RELAY_CONNECT_SECONDS", 0.2)
+
+        async def mute(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.read()
+
+        server = await asyncio.start_server(mute, "127.0.0.1", 0)
+        try:
+            port = server.sockets[0].getsockname()[1]
+            failure = await _relay_failure(_Relay("127.0.0.1", port, "SHA256:any"), relay_key)
+        finally:
+            server.close()
+
+        assert failure == "salad's ssh server did not answer within 0.2s"
+
+    def describe_the_way_taken() -> None:
+        async def _after(delay: float, failure: str | None) -> str | None:
             await asyncio.sleep(delay)
-            return answer
+            return failure
 
-        async def gateway(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        async def _via_relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             pass
 
-        async def relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        async def _via_gateway(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             pass
 
-        assert await _first_answering([(partial(after, 0.2, True), gateway), (partial(after, 0, True), relay)]) is relay
-        assert await _first_answering([(partial(after, 0, False), gateway), (partial(after, 0.05, True), relay)]) is relay, "a no is not waited on"
-        assert await _first_answering([(partial(after, 0, False), gateway)]) is None
-        assert await _first_answering([]) is None
+        def _ways(relay: tuple[float, str | None], gateway: tuple[float, str | None]) -> list[_Way]:
+            return [_Way("ssh r", partial(_after, *relay), _via_relay), _Way("gateway g", partial(_after, *gateway), _via_gateway)]
+
+        async def it_is_the_relay_when_both_answer_even_if_the_gateway_answers_first() -> None:
+            assert await _first_answering(_ways(relay=(0.1, None), gateway=(0, None))) is _via_relay
+
+        async def it_is_the_gateway_once_the_relay_has_failed() -> None:
+            assert await _first_answering(_ways(relay=(0.05, "no banner"), gateway=(0, None))) is _via_gateway
+
+        async def it_is_none_with_why_each_failed() -> None:
+            assert await _first_answering(_ways(relay=(0, "no banner"), gateway=(0, "HTTP 503"))) == "ssh r: no banner; gateway g: HTTP 503"
+
+        async def it_is_none_where_salad_has_published_no_way_in() -> None:
+            assert await _first_answering([]) == "salad has published no way in yet"
 
     async def _registered(tmp_path: Path, credentials: Mapping[str, str], config: Mapping[str, str]) -> None:
         await connect(tmp_path / "skyward.sqlite")

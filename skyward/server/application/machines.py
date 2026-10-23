@@ -776,5 +776,7 @@ def _unaddressed(machine: Machine, deadline: float) -> str:
     """Why a machine short of an address was given up on, in terms of what it was doing."""
     token = _token(machine)
     if token is None:
-        return f"the machine never published an address in {deadline:.0f}s"
-    return f"the machine has been {token} for {deadline:.0f}s without publishing an address"
+        waited = f"the machine never published an address in {deadline:.0f}s"
+    else:
+        waited = f"the machine has been {token} for {deadline:.0f}s without publishing an address"
+    return waited if machine.unreachable is None else f"{waited}; {machine.unreachable}"

@@ -255,15 +255,18 @@ class Salad(Provider, frozen=True, kw_only=True):
     pool for 48 hours. That exclusion is the cost of the knob: it is the speed the
     workload needs, not the one it would like. Unset, nothing is measured.
     """
-    transport: Literal["gateway", "ssh", "any"] = "ssh"
+    transport: Literal["gateway", "ssh", "any"] = "any"
     """Which of Salad's two ways into a container the daemon reaches a node by.
 
     ``ssh`` is the SSH relay the portal shows, an ``exec`` into the container from
-    Salad's side that needs no inbound path at all; it needs ``ssh_key``. ``gateway``
-    is the Container Gateway, the HTTP reverse proxy Salad puts in front of one
-    port; it reaches the container over IPv6, and on a node where that path never
-    forms it answers 503 for as long as the node lives. ``any`` sounds both and
-    takes the first that answers, which is what covers a node either one fails on.
+    Salad's side that needs no inbound path at all; it needs ``ssh_key``, and on
+    some nodes Salad's SSH server takes the connection and never answers.
+    ``gateway`` is the Container Gateway, the HTTP reverse proxy Salad puts in
+    front of one port; it reaches the container over IPv6, on a node where that
+    path never forms it answers 503 for as long as the node lives, and it ends
+    every link after a few minutes. ``any`` sounds both and takes the relay where
+    it answers and the gateway where it does not, which is what covers a node
+    either one fails on; it needs ``ssh_key`` too.
     """
     ssh_key: Annotated[str | None, Credential] = None
     """The private key whose public half is registered in the Salad portal, under SSH Keys.

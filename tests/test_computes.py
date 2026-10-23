@@ -661,6 +661,24 @@ def describe_a_machine_the_provider_says_is_still_getting_closer() -> None:
         assert given_up.last_error is not None
         assert "downloading (55%)" in given_up.last_error.message, "the reason names what the machine was doing"
 
+    async def it_is_given_up_on_with_why_it_could_not_be_dialled(tmp_path: Path) -> None:
+        machines, compute, node = await _bought(
+            tmp_path / "skyward.sqlite",
+            provision_timeout=0.01,
+            reported=(("booting: sshd started", None),),
+            unreachable="ssh 10.0.0.1:2222: salad's ssh server did not answer within 10s",
+        )
+
+        for _ in range(2):
+            await asyncio.sleep(0.05)
+            await machines.resolve(compute)
+
+        given_up = await NodeStore().get(compute.id, node.id)
+        assert given_up.last_error is not None
+        assert given_up.last_error.message == (
+            "the machine has been booting: sshd started for 0s without publishing an address; ssh 10.0.0.1:2222: salad's ssh server did not answer within 10s"
+        )
+
 
 def describe_a_compute_with_nothing_on_its_way() -> None:
     """The listing moves a node that is on its way; a compute whose nodes are all ready is asked for once a minute."""
@@ -1129,11 +1147,13 @@ async def _bought(
     database: Path,
     provision_timeout: float,
     reported: tuple[tuple[str, float | None], ...] = (),
+    unreachable: str | None = None,
 ) -> tuple[Machines, Compute, Node]:
     """A compute whose one node has a machine the provider reports without an address.
 
     ``reported`` is what the provider says the machine is doing and how far into it,
-    one entry per listing; the last one is repeated once they run out.
+    one entry per listing; the last one is repeated once they run out. ``unreachable``
+    is why it says it cannot be dialled, on every listing.
     """
     await connect(database)
     nodes, providers = NodeStore(), ProviderStore()
@@ -1154,7 +1174,7 @@ async def _bought(
         events=EventStore(),
     )
     progress = deque(reported)
-    machines.adapter = lambda _: _answering(progress)
+    machines.adapter = lambda _: _answering(progress, unreachable)
     return machines, await computes.get(compute.id), node
 
 
@@ -1206,14 +1226,14 @@ async def _at_rest(database: Path, ready: bool = True) -> tuple[Machines, Comput
     return machines, await computes.get(compute.id), listings
 
 
-async def _answering(progress: deque[tuple[str, float | None]]) -> Any:
+async def _answering(progress: deque[tuple[str, float | None]], unreachable: str | None) -> Any:
     """A provider with one machine that has no address, and is asked nothing else."""
-    return SimpleNamespace(machines=lambda _: _listing(progress))
+    return SimpleNamespace(machines=lambda _: _listing(progress, unreachable))
 
 
-async def _listing(progress: deque[tuple[str, float | None]]) -> dict[str, Machine]:
+async def _listing(progress: deque[tuple[str, float | None]], unreachable: str | None) -> dict[str, Machine]:
     seen = progress.popleft() if len(progress) > 1 else next(iter(progress), (None, None))
-    return {"m1": Machine(id="m1", state="running", progress=seen[0], completion=seen[1])}
+    return {"m1": Machine(id="m1", state="running", progress=seen[0], completion=seen[1], unreachable=unreachable)}
 
 
 OLD_COMPUTES = """CREATE TABLE "computes" ("id" VARCHAR(255) PRIMARY KEY NOT NULL DEFAULT '', "name" VARCHAR(255) UNIQUE DEFAULT null,

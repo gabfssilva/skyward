@@ -6,10 +6,10 @@ in front of one port that reaches the container over IPv6; on a node where that
 path never forms it answers 503 for as long as the node lives, with the
 container running and Salad calling it ready. The SSH relay the portal shows is
 an ``exec`` into the container from Salad's side, admitted on the key registered
-in the portal; on a node whose relay agent fails it drops the connection before
-the banner. Each fails on nodes the other reaches, so the account's
-``transport`` says which to use: the relay unless told otherwise, the gateway,
-or ``any`` for whichever answers first.
+in the portal; on some nodes it takes the connection and never sends its banner,
+or drops it before. Each fails on nodes the other reaches, so the account's
+``transport`` says which to use: the relay, the gateway, or ``any`` — the
+default — for the relay where it answers and the gateway where it does not.
 
 Either way is made to look like a socket. The container runs sshd and a
 WebSocket-to-TCP bridge on the gateway port, and the daemon runs one loopback
@@ -111,6 +111,7 @@ RELAY_COMMAND = f"sh -c {_one_word(RELAY_SCRIPT)}"
 """What the relay is asked to exec: the bridge, in a word it passes through whole."""
 RELAY_CONNECT_SECONDS = 10.0
 RELAY_PROBE_SECONDS = 15.0
+GATEWAY_OPEN_SECONDS = 10.0
 
 MAX_VCPUS = 16
 MAX_MEMORY_GB = 32
@@ -273,6 +274,15 @@ class _Relay:
     fingerprint: str
 
 
+@dataclass(frozen=True, slots=True)
+class _Way:
+    """One way into a container: what it is called, why it does not answer yet, and how it carries a connection."""
+
+    name: str
+    failure: Callable[[], Awaitable[str | None]]
+    carry: Carry
+
+
 class _Bridge:
     """A loopback port that carries one node's SSH, one link to the container per accepted connection."""
 
@@ -408,42 +418,54 @@ async def _relay_connect(relay: _Relay, key: asyncssh.SSHKey) -> asyncssh.SSHCli
     )
 
 
-async def _relay_answering(relay: _Relay, key: asyncssh.SSHKey) -> bool:
-    """Whether a session through the relay reaches the container's sshd.
+async def _relay_failure(relay: _Relay, key: asyncssh.SSHKey) -> str | None:
+    """Why a session through the relay does not reach the container's sshd yet, or nothing once it does.
 
     The relay admits a session as soon as the instance is scheduled, long before
     the container runs, and an exec into one that is not running ends at once;
     what says the node is there to dial is the banner of its sshd coming back.
+
+    The two halves fail apart and are told apart. Salad's SSH server, on some
+    nodes, takes the connection and never sends its banner, for as long as the
+    node lives; the container behind it has no sshd until its command has
+    installed one.
     """
     try:
-        async with asyncio.timeout(RELAY_PROBE_SECONDS):
+        async with asyncio.timeout(RELAY_CONNECT_SECONDS):
             conn = await _relay_connect(relay, key)
-            try:
-                process = await conn.create_process(RELAY_COMMAND, encoding=None)
-                answered = await _banner(process.stdout) is not None
-            finally:
-                conn.close()
-                await conn.wait_closed()
-    except (OSError, asyncssh.Error, TimeoutError) as error:
-        logger.debug("salad relay {}:{} is not answering: {}", relay.host, relay.port, error)
-        return False
-    return answered
-
-
-async def _first_answering(ways: Sequence[tuple[Callable[[], Awaitable[bool]], Carry]]) -> Carry | None:
-    """The carrier of the first way that answers, the rest given up on; none when none does."""
-    pending = {asyncio.ensure_future(sound()): carry for sound, carry in ways}
+    except TimeoutError:
+        return f"salad's ssh server did not answer within {RELAY_CONNECT_SECONDS:g}s"
+    except (OSError, asyncssh.Error) as error:
+        return str(error) or type(error).__name__
     try:
-        while pending:
-            done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                carry = pending.pop(task)
-                if task.result():
-                    return carry
-        return None
+        async with asyncio.timeout(RELAY_PROBE_SECONDS):
+            process = await conn.create_process(RELAY_COMMAND, encoding=None)
+            banner = await _banner(process.stdout)
+    except TimeoutError:
+        return f"the container's sshd did not answer within {RELAY_PROBE_SECONDS:g}s"
+    except (OSError, asyncssh.Error) as error:
+        return str(error) or type(error).__name__
     finally:
-        for task in pending:
-            task.cancel()
+        conn.close()
+        await conn.wait_closed()
+    return None if banner is not None else "the session ended before the container's sshd answered"
+
+
+async def _first_answering(ways: Sequence[_Way]) -> Carry | str:
+    """The carrier of the first way, in the order given, that answers; why each failed when none does.
+
+    Every way is sounded at once, so the order costs nothing while the first one
+    answers, and a later one is taken as soon as every way before it has failed.
+    """
+    sounding = tuple((way, asyncio.ensure_future(way.failure())) for way in ways)
+    try:
+        for way, failure in sounding:
+            if await failure is None:
+                return way.carry
+        return "; ".join(f"{way.name}: {failure.result()}" for way, failure in sounding) or "salad has published no way in yet"
+    finally:
+        for _, failure in sounding:
+            failure.cancel()
 
 
 _BRIDGES: dict[str, _Bridge] = {}
@@ -481,8 +503,8 @@ async def _bridge(group_name: str, carry: Carry) -> _Bridge:
         return bridge
 
 
-async def _answering(dns: str) -> bool:
-    """Whether the gateway has something to route to.
+async def _gateway_failure(dns: str) -> str | None:
+    """Why the gateway has nothing to route to yet, or nothing once it has.
 
     The gateway answers 503 for as long as nothing in the container listens on its
     port, and Salad calls the instance running from the moment the container's
@@ -490,11 +512,12 @@ async def _answering(dns: str) -> bool:
     the bridge itself, so this is the only test that means "dial it".
     """
     try:
-        async with connect(f"wss://{dns}/", ssl=_TLS, ping_interval=None, open_timeout=10):
-            return True
+        async with connect(f"wss://{dns}/", ssl=_TLS, ping_interval=None, open_timeout=GATEWAY_OPEN_SECONDS):
+            return None
+    except TimeoutError:
+        return f"no answer within {GATEWAY_OPEN_SECONDS:g}s"
     except (OSError, WebSocketException) as error:
-        logger.debug("salad gateway {} is not answering: {}", dns, error)
-        return False
+        return str(error) or type(error).__name__
 
 
 async def _release_bridge(group_name: str) -> None:
@@ -719,24 +742,25 @@ class SaladProvider:
                     node=node,
                 )
                 continue
-            bridge = _BRIDGES.get(group_name) or await self._reach(group_name, dns, _relay(instance))
-            if bridge is None:
-                machines[group_name] = Machine(
-                    id=group_name,
-                    state="pending",
-                    user=SSH_USER,
-                    progress=await self._booting(group_name),
-                    node=node,
-                )
-                continue
-            machines[group_name] = Machine(
-                id=group_name,
-                state="running",
-                host="127.0.0.1",
-                port=bridge.port,
-                user=SSH_USER,
-                node=node,
-            )
+            match _BRIDGES.get(group_name) or await self._reach(group_name, dns, _relay(instance)):
+                case _Bridge() as bridge:
+                    machines[group_name] = Machine(
+                        id=group_name,
+                        state="running",
+                        host="127.0.0.1",
+                        port=bridge.port,
+                        user=SSH_USER,
+                        node=node,
+                    )
+                case unreachable:
+                    machines[group_name] = Machine(
+                        id=group_name,
+                        state="pending",
+                        user=SSH_USER,
+                        progress=await self._booting(group_name),
+                        unreachable=unreachable,
+                        node=node,
+                    )
         return machines
 
     async def terminate(self, binding: Binding, machine_ids: tuple[str, ...]) -> None:
@@ -750,20 +774,29 @@ class SaladProvider:
             await self._discard(group_name)
             await _release_bridge(group_name)
 
-    async def _reach(self, group_name: str, dns: str, relay: _Relay | None) -> _Bridge | None:
-        """A bridge to the group over the first of its ways in that answers, or none yet.
+    async def _reach(self, group_name: str, dns: str, relay: _Relay | None) -> _Bridge | str:
+        """A bridge to the group over the first of its ways in that answers, or why none does yet.
 
         Which ways are sounded is the account's ``transport``. The gateway is asked
         with a handshake, the relay with a session that must come back with the
-        container's sshd banner; under ``any`` both are asked at once, and the first
-        to answer is what the bridge is built on, and kept for the group.
+        container's sshd banner. Under ``any`` both are asked at once and the relay
+        is preferred: it holds a session for as long as it is used, where the
+        gateway ends every link after a few minutes, so a node both reach is
+        bridged over the relay, and the gateway is taken once the relay has failed.
+        The way taken is kept for the group.
         """
         key = self._relay_key
-        over_gateway = [(partial(_answering, dns), partial(_over_gateway, f"wss://{dns}/"))] if dns else []
-        over_relay = [(partial(_relay_answering, relay, key), partial(_over_relay, relay, key))] if relay and key else []
-        ways = {"gateway": over_gateway, "ssh": over_relay, "any": [*over_gateway, *over_relay]}[self._transport]
-        carry = await _first_answering(ways)
-        return None if carry is None else await _bridge(group_name, carry)
+        over_gateway = [_Way(f"gateway {dns}", partial(_gateway_failure, dns), partial(_over_gateway, f"wss://{dns}/"))] if dns else []
+        over_relay = (
+            [_Way(f"ssh {relay.host}:{relay.port}", partial(_relay_failure, relay, key), partial(_over_relay, relay, key))] if relay and key else []
+        )
+        ways = {"gateway": over_gateway, "ssh": over_relay, "any": [*over_relay, *over_gateway]}[self._transport]
+        match await _first_answering(ways):
+            case str() as unreachable:
+                logger.bind(instance_id=group_name).debug("no way in answers: {}", unreachable)
+                return unreachable
+            case carry:
+                return await _bridge(group_name, carry)
 
     async def _groups(self, binding: Binding) -> tuple[tuple[str, str, str], ...]:
         """Every container group of this compute, by name, gateway and status, as Salad has them."""
