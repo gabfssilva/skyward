@@ -241,3 +241,6 @@ ignore_imports = [
 [tool.uv]
 # casty is ours; opt it out of the global 7-day exclude-newer quarantine.
 exclude-newer-package = { casty = "0 seconds" }
+# `uv run --with <this checkout>` installs a built copy, rebuilt only when a key changes; pyproject.toml alone kept
+# serving code from before the last commit. skyward/_version.py is left out: every build rewrites it.
+cache-keys = [{ file = "pyproject.toml" }, { file = "skyward/__init__.py" }, { file = "skyward/*/**/*.py" }, { git = { commit = true } }]
