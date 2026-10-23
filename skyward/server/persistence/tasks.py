@@ -14,7 +14,7 @@ from msgspec import UNSET
 from piccolo.columns import Column
 from piccolo.querystring import QueryString
 
-from skyward.server.application.ports import Held, Pace
+from skyward.server.application.ports import Held, Pace, Tallies, Tally
 from skyward.server.persistence.computes import LIVE, ComputeStore
 from skyward.server.persistence.db import POSITIONS
 from skyward.server.persistence.events import EventStore
@@ -557,6 +557,29 @@ class TaskStore:
         took = [(row["finished_at"] - started[row["id"]]).total_seconds() for row in finished if row["id"] in started]
         return Pace(len(finished), fmean(took) if took else None)
 
+    async def tally(self, since: datetime, paced: datetime) -> Tallies:
+        """The tasks in flight and the ones that failed since ``since``, in all and by lineage, and the tasks that finished since ``paced``.
+
+        Counted where they are kept, so the answer costs the same for a hundred tasks
+        running as for one. A task whose code nobody registered has no lineage: it
+        counts in all and under no function.
+        """
+
+        def tally(rows: Sequence[dict[str, Any]]) -> Tally:
+            def of(*states: str) -> int:
+                return sum(row["tasks"] for row in rows if row["state"] in states)
+
+            return Tally(running=of("running"), queued=of("queued"), failed=of("failed", "timed_out"))
+
+        counted = await TaskRow.raw(_TALLY, since).run()
+        finished = await TaskRow.select(TaskRow.finished_at).where(TaskRow.finished_at >= paced)
+        return Tallies(
+            total=tally(counted),
+            functions={lineage: tally([row for row in counted if row["lineage"] == lineage]) for lineage in {row["lineage"] for row in counted} - {None}},
+            finished=len(finished),
+            first_finished_at=min((row["finished_at"] for row in finished), default=None),
+        )
+
     async def busy(self, compute: str) -> tuple[Counter[str], frozenset[int]]:
         """How much each node is holding, and which ranks are spoken for.
 
@@ -649,6 +672,15 @@ class ExecutionStore:
 
         await once("execution.create", idempotency_key, body, retry)
         return await self._tasks.get(task_id)
+
+
+_TALLY = """
+SELECT functions.lineage AS lineage, tasks.state AS state, count(*) AS tasks
+FROM tasks LEFT JOIN functions ON functions.sha256 = tasks.function
+WHERE tasks.state IN ('running', 'queued') OR (tasks.state IN ('failed', 'timed_out') AND tasks.finished_at >= {})
+GROUP BY functions.lineage, tasks.state
+"""
+"""What the queue is doing, counted by lineage and state: in flight, or failed since a moment."""
 
 
 def _latest[A: (ExecutionRow, Execution)](attempts: Sequence[A]) -> list[A]:

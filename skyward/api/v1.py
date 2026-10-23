@@ -301,6 +301,24 @@ class Pace(Struct, frozen=True, kw_only=True):
     """How long the tasks that finished in the last hour ran, on average."""
 
 
+class Tally(Struct, frozen=True, kw_only=True):
+    running: int
+    queued: int
+    failed: int
+    """Failed or timed out since the tally's ``since``."""
+
+
+class TallyResource(Struct, frozen=True, kw_only=True):
+    """The queue, counted rather than listed: every task, and each function's by its lineage."""
+
+    tasks: Tally
+    functions: dict[str, Tally]
+    """By lineage, and only the lineages with something to count: code nobody registered counts in ``tasks`` alone."""
+    finished_last_hour: int
+    first_finished_at: datetime | None
+    """When the earliest of the tasks that finished in the last hour did, which is how long the pace was measured over."""
+
+
 class TaskCounts(Struct, frozen=True, kw_only=True):
     queued: int
     running: int
@@ -1118,6 +1136,8 @@ __all__ = [
     "TaskState",
     "TaskStateEvent",
     "TaskSummary",
+    "Tally",
+    "TallyResource",
     "UpdateComputeResource",
     "Utilization",
     "Volume",

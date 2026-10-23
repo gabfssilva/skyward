@@ -870,6 +870,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/tally": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count the queue
+         * @description How many tasks are running, how many are queued and how many failed or timed out since `since`, in all and for each function by its `lineage` — what a page of tasks would have to carry every task to count. `finished_last_hour` and `first_finished_at` are the pace the queue is draining at.
+         */
+        get: operations["V1TasksTallyTally"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/{task_id}": {
         parameters: {
             query?: never;
@@ -2087,6 +2107,24 @@ export interface components {
             host: string;
             port: number;
             user: string;
+        };
+        /** Tally */
+        Tally: {
+            failed: number;
+            queued: number;
+            running: number;
+        };
+        /**
+         * TallyResource
+         * @description The queue, counted rather than listed: every task, and each function's by its lineage.
+         */
+        TallyResource: {
+            finished_last_hour: number;
+            first_finished_at: string | null;
+            functions: {
+                [key: string]: components["schemas"]["Tally"];
+            };
+            tasks: components["schemas"]["Tally"];
         };
         /** TaskCounts */
         TaskCounts: {
@@ -4932,6 +4970,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    V1TasksTallyTally: {
+        parameters: {
+            query: {
+                since: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Request fulfilled, document follows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TallyResource"];
+                };
+            };
+            /** @description Bad request syntax or unsupported method */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                        extra?: null | {
+                            [key: string]: unknown;
+                        } | unknown[];
+                        status_code: number;
+                    };
                 };
             };
         };

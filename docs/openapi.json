@@ -3744,6 +3744,62 @@
         "title": "Ssh",
         "type": "object"
       },
+      "Tally": {
+        "properties": {
+          "failed": {
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          },
+          "running": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed",
+          "queued",
+          "running"
+        ],
+        "title": "Tally",
+        "type": "object"
+      },
+      "TallyResource": {
+        "description": "The queue, counted rather than listed: every task, and each function's by its lineage.",
+        "properties": {
+          "finished_last_hour": {
+            "type": "integer"
+          },
+          "first_finished_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "functions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Tally"
+            },
+            "type": "object"
+          },
+          "tasks": {
+            "$ref": "#/components/schemas/Tally"
+          }
+        },
+        "required": [
+          "finished_last_hour",
+          "first_finished_at",
+          "functions",
+          "tasks"
+        ],
+        "title": "TallyResource",
+        "type": "object"
+      },
       "TaskCounts": {
         "properties": {
           "cancelled": {
@@ -10460,6 +10516,82 @@
           }
         },
         "summary": "Submit a task",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/v1/tasks/tally": {
+      "get": {
+        "deprecated": false,
+        "description": "How many tasks are running, how many are queued and how many failed or timed out since `since`, in all and for each function by its `lineage` \u2014 what a page of tasks would have to carry every task to count. `finished_last_hour` and `first_finished_at` are the pace the queue is draining at.",
+        "operationId": "V1TasksTallyTally",
+        "parameters": [
+          {
+            "allowEmptyValue": false,
+            "allowReserved": false,
+            "deprecated": false,
+            "in": "query",
+            "name": "since",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TallyResource"
+                }
+              }
+            },
+            "description": "Request fulfilled, document follows",
+            "headers": {}
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Validation Exception",
+                  "examples": [
+                    {
+                      "detail": "Bad Request",
+                      "extra": {},
+                      "status_code": 400
+                    }
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "extra": {
+                      "additionalProperties": {},
+                      "type": [
+                        "null",
+                        "object",
+                        "array"
+                      ]
+                    },
+                    "status_code": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "detail",
+                    "status_code"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad request syntax or unsupported method"
+          }
+        },
+        "summary": "Count the queue",
         "tags": [
           "tasks"
         ]

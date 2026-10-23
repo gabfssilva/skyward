@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import datetime
 
 import msgspec
 from litestar import Controller, MediaType, Response, delete, get, post
@@ -82,6 +83,18 @@ class TaskController(Controller):
     ) -> v1.Page[v1.TaskResource]:
         page = await reader.tasks(cursor, limit, compute_id, tuple(task_states or ()), correlation_id, function, lineage, order)
         return v1.Page(items=tuple(representation.task(each) for each in page.items), next_cursor=page.next_cursor, total=page.total)
+
+    @get(
+        "/tally",
+        summary="Count the queue",
+        description=(
+            "How many tasks are running, how many are queued and how many failed or timed out since `since`, in all and "
+            "for each function by its `lineage` — what a page of tasks would have to carry every task to count. "
+            "`finished_last_hour` and `first_finished_at` are the pace the queue is draining at."
+        ),
+    )
+    async def tally(self, reader: Reader, since: datetime) -> v1.TallyResource:
+        return representation.tallied(await reader.tally(since))
 
     @post(
         status_code=201,

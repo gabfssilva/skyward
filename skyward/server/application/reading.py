@@ -198,6 +198,9 @@ class Reader:
         page = await self._tasks.list(cursor, limit, compute, states, correlation_id, function, lineage, order)
         return Page(items=await self._named(page.items), next_cursor=page.next_cursor, total=page.total)
 
+    async def tally(self, since: datetime) -> ports.Tallies:
+        return await self._tasks.tally(since, now() - PACED)
+
     async def _compute(self, compute: Compute, blocks: Collection[Block]) -> ComputeReading:
         nodes = await self._nodes.of(compute.id)
         return ComputeReading(

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Collection, Iterable, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Literal, NamedTuple, Protocol, runtime_checkable
 
@@ -63,6 +63,26 @@ class Pace(NamedTuple):
 
     finished: int
     mean_seconds: float | None
+
+
+class Tally(NamedTuple):
+    """How many tasks are running, how many are queued, and how many failed or timed out since a moment."""
+
+    running: int
+    queued: int
+    failed: int
+
+
+class Tallies(NamedTuple):
+    """The queue, counted rather than listed: every task, and each function's by its lineage."""
+
+    total: Tally
+    functions: Mapping[str, Tally]
+    """Only the lineages with something to count."""
+    finished: int
+    """How many tasks finished since the pace was asked from."""
+    first_finished_at: datetime | None
+    """When the earliest of those did."""
 
 
 @runtime_checkable
@@ -192,6 +212,10 @@ class Tasks(Protocol):
 
     async def pace(self, compute: str, since: datetime) -> Pace:
         """How many of this compute's tasks finished since ``since``, and how long they took."""
+        ...
+
+    async def tally(self, since: datetime, paced: datetime) -> Tallies:
+        """The tasks in flight and the ones that failed since ``since``, in all and by lineage, and the tasks that finished since ``paced``."""
         ...
 
 

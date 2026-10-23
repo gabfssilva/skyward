@@ -12,6 +12,7 @@ import msgspec
 from msgspec import UNSET
 
 from skyward.api import v1
+from skyward.server.application.ports import Tallies, Tally
 from skyward.server.application.reading import Code, ComputeReading, Finished, NodeReading, TaskReading
 from skyward.shared.observability import Entry, Summary
 from skyward.shared.schemas import Error, TaskCounts
@@ -115,6 +116,18 @@ def task(reading: TaskReading) -> v1.TaskResource:
         run_timeout_seconds=task.run_timeout_seconds,
         result_sha256=task.result_sha256,
         hold=task.hold,
+    )
+
+
+def tallied(tallies: Tallies) -> v1.TallyResource:
+    def tally(counted: Tally) -> v1.Tally:
+        return v1.Tally(running=counted.running, queued=counted.queued, failed=counted.failed)
+
+    return v1.TallyResource(
+        tasks=tally(tallies.total),
+        functions={lineage: tally(counted) for lineage, counted in tallies.functions.items()},
+        finished_last_hour=tallies.finished,
+        first_finished_at=tallies.first_finished_at,
     )
 
 

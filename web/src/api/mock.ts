@@ -16,6 +16,8 @@ import type {
   Provider,
   ProviderKind,
   Spec,
+  Tallies,
+  Tally,
   Task,
   TaskCounts,
   WireError,
@@ -897,6 +899,28 @@ function write(init: RequestInit | undefined): Response {
   return json(functions[digest])
 }
 
+/** The queue counted as the daemon counts it: what runs and waits, what failed since ``since``, by lineage, and the last hour's pace. */
+function tallied(since: number): Tallies {
+  const every = Object.values(tasks).flat()
+  const of = (counted: readonly Task[]): Tally => ({
+    running: counted.filter((t) => t.state === 'running').length,
+    queued: counted.filter((t) => t.state === 'queued').length,
+    failed: counted.filter((t) => (t.state === 'failed' || t.state === 'timed_out') && Date.parse(t.finished_at ?? '') >= since).length,
+  })
+  const lineages = [...new Set(every.map((t) => functions[t.function.sha256]?.lineage).filter((l): l is string => !!l))]
+  const ends = every.map((t) => Date.parse(t.finished_at ?? '')).filter((at) => at >= now() - 3_600_000)
+  return {
+    tasks: of(every),
+    functions: Object.fromEntries(
+      lineages
+        .map((l) => [l, of(every.filter((t) => functions[t.function.sha256]?.lineage === l))] as const)
+        .filter(([, c]) => c.running + c.queued + c.failed > 0),
+    ),
+    finished_last_hour: ends.length,
+    first_finished_at: ends.length ? iso(Math.min(...ends)) : null,
+  }
+}
+
 /** One task, filed under its compute where the views look for it, and left queued. */
 function submit(init: RequestInit | undefined): Response {
   const body = JSON.parse(String(init?.body ?? '{}')) as { compute: string; function: string; dispatch: Task['dispatch']; rank?: number | null }
@@ -1106,6 +1130,7 @@ function route(path: string, init: RequestInit | undefined): Response {
       const moment = query.get('order') === 'state' ? byState : query.get('order') === 'finished' ? byFinish : (t: Task) => Date.parse(t.submitted_at)
       return json(paged(matched, moment, query.get('cursor'), Number(query.get('limit') ?? 50)))
     }
+    if (parts[1] === 'tally') return json(tallied(Date.parse(new URLSearchParams(path.split('?')[1] ?? '').get('since') ?? '')))
     const t = Object.values(tasks)
       .flat()
       .find((x) => x.id === parts[1])

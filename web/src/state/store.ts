@@ -57,9 +57,11 @@ export type MarketFilters = { accel: string; market: 'all' | 'spot'; sort: Offer
  * What the Tasks view is filtered by. Every one of them is the daemon's to apply, so paging walks the filter.
  *
  * ``lineage`` is a function — the same code however many times it was edited and sent again — rather than a
- * name, which would take in two functions called ``train`` from two different files.
+ * name, which would take in two functions called ``train`` from two different files. The view always looks at
+ * one function: a page of every function's tasks names as many functions as it has rows. ``null`` is none picked
+ * yet, which the view settles on the newest function once the functions are read.
  */
-export type TaskFilters = { compute: 'all' | string; state: 'all' | Task['state']; lineage: 'all' | string }
+export type TaskFilters = { compute: 'all' | string; state: 'all' | Task['state']; lineage: string | null }
 
 /** What the Activity view is looking at: the machines' output, the daemon's record of what happened, or the daemon's own log. */
 export type ActivityFilters = {
@@ -151,8 +153,6 @@ export type Store = Entities &
     pageHistory: (reset?: boolean) => Promise<void>
     /** read the next page of registered functions, or the first one again after writing one */
     pageLibrary: (reset?: boolean) => Promise<void>
-    /** learn what the shas of these tasks are called, so a list of them can be grouped by function */
-    learnFunctions: (tasks: readonly Task[]) => Promise<void>
     /** ask the catalog for more of the order it is already in */
     moreOffers: () => Promise<void>
     reloadProviders: () => Promise<void>
@@ -215,7 +215,7 @@ export const useStore = create<Store>((set, get) => ({
   act: { kind: 'logs', compute: 'all', rank: 'all', level: 'all', q: '', since: 'all' },
   daemon: DAEMON,
   hist: { q: '', cause: 'all', provider: 'all', accel: 'all', since: 'all' },
-  task: { compute: 'all', state: 'all', lineage: 'all' },
+  task: { compute: 'all', state: 'all', lineage: null },
   market: { accel: 'all', market: 'all', sort: 'price' },
   sheet: null,
 
@@ -358,16 +358,16 @@ export const useStore = create<Store>((set, get) => ({
     const key = taskKey(get().task)
     const at = get().taskFeed
     const fresh = reset || at?.key !== key
-    if (!fresh && (at.loading || !at.cursor)) return
+    const filters = get().task
+    if (filters.lineage === null || (!fresh && (at.loading || !at.cursor))) return
     set({ taskFeed: { key, items: fresh ? [] : at.items, cursor: fresh ? null : at.cursor, loading: true, total: fresh ? null : at.total } })
     try {
-      const filters = get().task
       const read = await api.tasks({
         limit: TASKS_PAGE,
         order: 'state',
         compute: filters.compute === 'all' ? undefined : filters.compute,
         state: askedState(filters.state),
-        lineage: filters.lineage === 'all' ? undefined : filters.lineage,
+        lineage: filters.lineage,
         cursor: fresh ? undefined : (at?.cursor ?? undefined),
       })
       set((s) => ({
@@ -425,8 +425,6 @@ export const useStore = create<Store>((set, get) => ({
     }
   },
 
-  learnFunctions: (tasks) => named(tasks),
-
   moreOffers: async () => {
     const at = get().offerPages
     if (!at || at.loading || (at.total !== null && at.limit >= at.total)) return
@@ -464,7 +462,7 @@ const RELOAD_EVERY = 2000
 const HIDDEN_EVERY = 100
 const GAUGES_EVERY = 1000
 const TASKS_MAX = 500
-const TASKS_PAGE = 100
+const TASKS_PAGE = 25
 
 const queue: SkyEvent[] = []
 let frame: number | null = null
@@ -780,7 +778,7 @@ const NO_EVENTS: SkyEvent[] = []
 
 const scopeKey = (scope: LogScope): string => `${scope.compute ?? ''}|${scope.node ?? ''}|${(scope.contains ?? []).join('\u0000')}`
 
-const taskKey = (f: TaskFilters): string => `${f.compute}|${f.state}|${f.lineage}`
+const taskKey = (f: TaskFilters): string => `${f.compute}|${f.state}|${f.lineage ?? ''}`
 
 const catalogKey = (f: MarketFilters): string => `${f.accel}|${f.market}|${f.sort}`
 

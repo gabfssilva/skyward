@@ -238,19 +238,27 @@ export function Stage() {
   )
 }
 
-/** The one link out of the card, named for where the tab's own list goes on in full. */
+/**
+ * The one link out of the card, named for where the tab's own list goes on in full.
+ *
+ * Tasks are listed one function at a time, so the list opens on the function this compute ran last.
+ */
 function Leaving({ tab, computeId }: { tab: Tab; computeId: string }) {
   const navigate = useNavigate()
   const act = useStore((s) => s.act)
   const task = useStore((s) => s.task)
   const setUi = useStore((s) => s.setUi)
+  const last = useStore((s) => {
+    const sha = s.tasks[computeId]?.[0]?.function.sha256
+    return sha ? s.functions[sha]?.lineage : undefined
+  })
   if (tab === 'spec') return null
   if (tab === 'tasks')
     return (
       <button
         className="btn sm ghost spread"
         onClick={() => {
-          setUi({ task: { ...task, compute: computeId, state: 'all' } })
+          setUi({ task: { ...task, compute: computeId, state: 'all', lineage: last ?? task.lineage } })
           navigate('/tasks')
         }}
       >

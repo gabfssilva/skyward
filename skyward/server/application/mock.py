@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from datetime import UTC, datetime
 
-from skyward.server.application.ports import Held, Pace
+from skyward.server.application.ports import Held, Pace, Tallies, Tally
 from skyward.shared.errors import NotFoundError
 from skyward.shared.events import ComputeProvisioning, LogEntry
 from skyward.shared.schemas import (
@@ -287,6 +287,9 @@ class MockTasks:
 
     async def pace(self, compute: str, since: datetime) -> Pace:
         return Pace(1, 12.5)
+
+    async def tally(self, since: datetime, paced: datetime) -> Tallies:
+        return Tallies(Tally(0, 0, 0), {}, 1, TASK.finished_at)
 
 
 class MockExecutions:

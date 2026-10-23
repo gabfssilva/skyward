@@ -21,6 +21,8 @@ export type Progress = Schemas['Progress']
 export type Task = Schemas['TaskResource']
 export type TaskCounts = Schemas['TaskCounts']
 export type TaskCreate = Schemas['CreateTaskResource']
+export type Tally = Schemas['Tally']
+export type Tallies = Schemas['TallyResource']
 export type FunctionSummary = Schemas['FunctionSummary']
 export type Execution = Schemas['ExecutionResource']
 export type ExecutionCreate = Schemas['CreateExecutionResource']
@@ -217,6 +219,8 @@ export const api = {
     request<Record<string, Result>>(`/computes/${computeId}/exec${qs({ command, node })}`, { method: 'POST' }),
 
   tasks: (query?: TaskQuery): Promise<Page<Task>> => request<Page<Task>>(`/tasks${qs(query)}`),
+  /** The queue counted: what runs, what waits and what failed since ``since``, in all and by lineage, and the pace of the last hour. */
+  tally: (since: string): Promise<Tallies> => request<Tallies>(`/tasks/tally${qs({ since })}`),
   submitTask: (payload: TaskCreate): Promise<Task> => request<Task>('/tasks', { method: 'POST', ...body(payload), headers: once() }),
   task: (id: string): Promise<Task> => request<Task>(`/tasks/${id}`),
   cancelTask: (id: string): Promise<void> => request<void>(`/tasks/${id}`, { method: 'DELETE', headers: once() }),

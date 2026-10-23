@@ -23,6 +23,7 @@ from litestar.testing import AsyncTestClient
 from skyward.server.application.machines import LISTING_SECONDS, Machines
 from skyward.server.application.mock import OFFER, SPEC
 from skyward.server.application.node import Node as ApplicationNode
+from skyward.server.application.ports import Tally
 from skyward.server.application.runtimes import Files, Runtime, Runtimes
 from skyward.server.application.source import Source
 from skyward.server.http.app import create_app, services
@@ -539,6 +540,51 @@ def describe_listing_a_computes_tasks() -> None:
         assert answer.status_code == 200, answer.text
         assert [task["id"] for task in answer.json()["items"]] == [board[name] for name in ("running late", "running early", "queued early", "queued late")]
         assert answer.json()["total"] == 4
+
+
+def describe_counting_the_queue() -> None:
+    async def it_counts_what_is_in_flight_and_what_failed_since_in_all_and_by_lineage(tmp_path: Path) -> None:
+        tasks, compute = await _tasks(tmp_path)
+        for sha256, lineage in (("a" * 64, "train.py:fill"), ("b" * 64, "train.py:fill"), ("c" * 64, "other.py:ping")):
+            await FunctionRow(sha256=sha256, size_bytes=1, codec="cloudpickle", name="f", lineage=lineage, created_at=now()).save().run()
+        running, _, failed, failed_long_ago, unregistered, succeeded = [
+            await _submit(tasks, compute, function) for function in ("a" * 64, "b" * 64, "c" * 64, "c" * 64, "d" * 64, "a" * 64)
+        ]
+        for task in (running, unregistered):
+            await tasks.observe(task.executions[0].id, "started")
+        for task in (failed, failed_long_ago):
+            await tasks.observe(task.executions[0].id, "failed")
+        await tasks.observe(succeeded.executions[0].id, "succeeded")
+        await TaskRow.update({TaskRow.finished_at: now() - timedelta(days=2)}).where(TaskRow.id == failed_long_ago.id).run()
+
+        tallies = await tasks.tally(now() - timedelta(days=1), now() - timedelta(hours=1))
+
+        assert tallies.total == Tally(running=2, queued=1, failed=1), "code nobody registered counts in all"
+        assert tallies.functions == {"train.py:fill": Tally(running=1, queued=1, failed=0), "other.py:ping": Tally(running=0, queued=0, failed=1)}
+
+    async def it_says_how_many_finished_since_the_pace_is_asked_from_and_when_the_first_of_them_did(tmp_path: Path) -> None:
+        tasks, compute = await _tasks(tmp_path)
+        board = await _board(tasks, compute)
+        first = (await tasks.get(board["finished early"])).finished_at
+
+        lately = await tasks.tally(now() - timedelta(days=1), now() - timedelta(hours=1))
+        nothing = await tasks.tally(now() - timedelta(days=1), now() - timedelta(minutes=30))
+
+        assert (lately.finished, lately.first_finished_at) == (2, first)
+        assert (nothing.finished, nothing.first_finished_at) == (0, None)
+
+    async def the_endpoint_is_not_taken_for_a_task(tmp_path: Path) -> None:
+        _, compute = await _tasks(tmp_path)
+        svc = services()
+        async with AsyncTestClient(app=create_app(svc, logging=False)) as http:
+            assert isinstance(svc.tasks, TaskStore)
+            await _board(svc.tasks, compute)
+
+            answer = await http.get("/v1/tasks/tally", params={"since": (now() - timedelta(days=1)).isoformat()})
+
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["tasks"] == {"running": 2, "queued": 2, "failed": 0}
+        assert answer.json()["finished_last_hour"] == 2
 
 
 def describe_reaching_a_compute_this_daemon_is_not_holding() -> None:

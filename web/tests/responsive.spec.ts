@@ -166,13 +166,14 @@ test.describe('every width', () => {
     await expect(page.locator('.dgroup').first()).toBeVisible()
   })
 
-  test('tasks and functions are one page: every task until a function is picked', async ({ page }) => {
+  test('tasks are listed one function at a time, the newest until another is picked', async ({ page }) => {
     await open(page, '/tasks')
-    await expect(page.locator('.fnlist .fn[aria-selected="true"]')).toHaveText(/All functions/)
-    await expect(page.locator('table.tasklist thead th').first()).toHaveText('Function')
+    await expect(page.locator('.fnlist .fn').first()).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('table.tasklist thead th').first()).toHaveText('State')
+    await expect(page.locator('.feed .facts')).toContainText('tasks')
 
     await page.locator('.fnlist .fn', { hasText: 'evaluate' }).click()
-    await expect(page.locator('table.tasklist thead th').first()).toHaveText('State')
+    await expect(page.locator('.fnlist .fn[aria-selected="true"]')).toHaveText(/evaluate/)
     await expect(page.locator('.feed .facts')).toContainText('tasks')
   })
 
