@@ -652,7 +652,7 @@ def describe_a_pod_the_cloud_refuses_to_deploy() -> None:
 
 
 def describe_a_pod_as_runpod_reports_it() -> None:
-    """The pods listing is the only thing the daemon has to decide a machine is reachable."""
+    """A pod read by id is the only thing the daemon has to decide a machine is reachable."""
 
     def it_is_reachable_once_a_public_port_is_published_for_its_ssh() -> None:
         machine = _machine({
@@ -712,6 +712,30 @@ def describe_a_pod_as_runpod_reports_it() -> None:
     @pytest.mark.parametrize("status", ["EXITED", "ERROR", "TERMINATED"])
     def it_is_reported_gone_once_it_has_stopped(status: str) -> None:
         assert _machine({"id": "jj4obfs25b0xig", "status": status}, "skyward-cmp_1-") is None
+
+    async def it_is_read_one_pod_at_a_time_because_the_listing_never_carries_the_address(monkeypatch: pytest.MonkeyPatch) -> None:
+        proxy = {"host": "ssh.runpod.io", "port": 22, "username": "x", "command": "ssh ..."}
+        listed = {"id": "7mny2advovnoiz", "name": "skyward-cmp_1-nod-1", "status": "RUNNING", "ssh": {"proxy": proxy, "direct": None}}
+        direct = {"host": "213.173.108.169", "port": 11238, "username": "root", "command": "ssh ..."}
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            match request.url.path:
+                case "/v2/pods":
+                    return httpx.Response(200, json={"pods": [listed, {**listed, "id": "someone-else", "name": "theirs"}]})
+                case "/v2/pods/7mny2advovnoiz":
+                    return httpx.Response(200, json={**listed, "ssh": {"proxy": proxy, "direct": direct}})
+                case _:
+                    return httpx.Response(404, json={"detail": "pod not found"})
+
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **options: client(transport=httpx.MockTransport(answer), **options))
+        provider = RunPodProvider.create("prv_runpod", "runpod", {"api_key": "not-a-key"}, {})
+
+        machines = await provider.machines({"prefix": "skyward-cmp_1-"})
+
+        assert list(machines) == ["7mny2advovnoiz"]
+        assert machines["7mny2advovnoiz"].state == "running"
+        assert (machines["7mny2advovnoiz"].host, machines["7mny2advovnoiz"].port) == ("213.173.108.169", 11238)
 
 
 def describe_a_salad_node_reached_over_the_relay() -> None:

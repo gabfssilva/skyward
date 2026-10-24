@@ -334,22 +334,28 @@ class RunPodProvider:
             return await self._deploy(client, binding, market, node)
 
     async def machines(self, binding: Binding) -> Mapping[str, Machine]:
-        """Find the compute's pods by name.
+        """Find the compute's pods by name, then read each one.
 
         RunPod has no tags or labels on a pod: the name is the only field an
         adapter controls and can filter an account-wide listing on, so the
         compute id and the node's claim are carried in it.
+
+        The listing is only good for finding them. It answers ``ssh.direct`` and
+        ``runtime`` null for every pod, running or not, so a machine read from it
+        never has an address; ``GET /pods/{id}`` fills both.
         """
         async with httpx.AsyncClient(timeout=self._timeout, verify=tls()) as client:
             response = await client.get(f"{API_URL}/pods", headers=self._headers)
             response.raise_for_status()
-            pods = (response.json() or {}).get("pods") or []
+            ids = tuple(
+                str(pod["id"])
+                for pod in (response.json() or {}).get("pods") or []
+                if str(pod.get("name") or "").startswith(binding["prefix"])
+            )
+            async with asyncio.TaskGroup() as group:
+                reads = tuple(group.create_task(self._pod(client, pod_id)) for pod_id in ids)
 
-        found = (
-            _machine(pod, binding["prefix"])
-            for pod in pods
-            if str(pod.get("name") or "").startswith(binding["prefix"])
-        )
+        found = (_machine(pod, binding["prefix"]) for read in reads if (pod := read.result()) is not None)
         return {machine.id: machine for machine in found if machine is not None}
 
     async def terminate(self, binding: Binding, machine_ids: tuple[str, ...]) -> None:
@@ -464,6 +470,14 @@ class RunPodProvider:
                     error = RuntimeError(f"runpod REST create returned no pod: {data}")
 
         raise error
+
+    async def _pod(self, client: httpx.AsyncClient, pod_id: str) -> Mapping[str, Any] | None:
+        """One pod as RunPod reports it, ``None`` once it is gone."""
+        response = await client.get(f"{API_URL}/pods/{pod_id}", headers=self._headers)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
 
     async def _destroy(self, client: httpx.AsyncClient, machine_id: str) -> None:
         response = await client.delete(f"{API_URL}/pods/{machine_id}", headers=self._headers)
@@ -659,12 +673,10 @@ def _machine(pod: Mapping[str, Any], prefix: str) -> Machine | None:
     and it keeps billing its disk for as long as it exists. Reporting it absent is
     what turns it into a lost node, and a lost node is terminated.
 
-    The address is read from ``ssh.direct``, which REST v2 fills once the running
-    pod's container has started and its ``22/tcp`` has a public port — null through
-    the image pull, and sshd itself answers a little later still, a gap the SSH
-    channel's retries absorb. ``runtime`` is
-    not that: it carries live utilization, is absent from the pods listing, and a
-    machine read from it is a machine that never arrives.
+    The address is read from ``ssh.direct`` of the pod read by id, which REST v2
+    fills once the running pod's container has started and its ``22/tcp`` has a
+    public port — null through the image pull, and sshd itself answers a little
+    later still, a gap the SSH channel's retries absorb.
     """
     match pod.get("status"):
         case "EXITED" | "ERROR" | "TERMINATED":
