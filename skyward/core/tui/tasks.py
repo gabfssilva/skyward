@@ -263,7 +263,7 @@ class Tasks(Vertical):
         def drawn(task: TaskResource) -> Text:
             head = self._head(task, now)
             if task.id == cursor:
-                head.stylize(band)
+                head.stylize_before(band)
             return head
 
         return Text("\n").join(drawn(task) for task in items)

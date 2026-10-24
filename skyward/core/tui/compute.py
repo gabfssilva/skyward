@@ -481,7 +481,7 @@ def _block(node: NodeResource, snapshot: Snapshot, frame: str, shown: _Shown, ba
     terminated = node.terminated_at is not None
     lines = [_head(node, snapshot.at, frame, shown)]
     if shown.selected:
-        lines[0].stylize(band)
+        lines[0].stylize_before(band)
     if not terminated:
         lines.extend(line for line in (_load(node), *((_cpu_line(snapshot, node), _gpu_line(snapshot, node)) if shown.open else ())) if line is not None)
     if shown.open:

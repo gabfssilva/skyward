@@ -212,7 +212,7 @@ class FleetScreen(Screen[None]):
         if row.ended:
             line.stylize(DIM)
         if row.id == self._selected:
-            line.stylize(band)
+            line.stylize_before(band)
         return line
 
 

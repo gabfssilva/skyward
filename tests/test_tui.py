@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import msgspec
 import pytest
+from rich.console import Console
 from textual.app import App
 from textual.dom import DOMNode
 from textual.pilot import Pilot
@@ -23,6 +25,7 @@ from skyward.core.client import Client
 from skyward.core.fleet import Fleet, FleetObserver
 from skyward.core.notifications import Seen
 from skyward.core.tui import ComputeScreen, FleetScreen
+from skyward.core.tui.cells import RANK_COLORS
 from skyward.core.tui.dialogs import Ask, Confirm, Scale
 from skyward.core.tui.log import Log
 from skyward.core.tui.notifications import Notifications
@@ -141,6 +144,20 @@ def _said(screen: DOMNode, selector: str) -> str:
 def _heads(screen: Screen[None]) -> list[str]:
     """Each node block's first line, reduced to its rank and state: ``#0 ready`` — without the spinner a moving state carries."""
     return [f"#{found[1]} {found[2]}" for found in re.finditer(r"^[▸▾]  #(\d+)  is (?:\S )?(\S+)", _said(screen, "#nodes"), re.MULTILINE)]
+
+
+def _ansi(widget: Static) -> str:
+    """What the widget draws, as the terminal would show it: escape codes and all."""
+    buf = io.StringIO()
+    Console(file=buf, force_terminal=True, color_system="truecolor", width=200).print(widget.visual, end="")
+    return buf.getvalue()
+
+
+def _badge_escape(rank: int) -> str:
+    """The escape sequence a rank badge's white number opens with on its own colour."""
+    hexes = RANK_COLORS[rank % len(RANK_COLORS)]
+    red, green, blue = (int(hexes[i : i + 2], 16) for i in (1, 3, 5))
+    return f"\x1b[1;37;48;2;{red};{green};{blue}m"
 
 
 async def _click(pilot: Pilot[None], line: Static, label: str, row: int | None = None) -> None:
@@ -535,6 +552,16 @@ def describe_the_nodes_of_a_compute() -> None:
 
             await _until(pilot, lambda: _heads(screen) == ["#0 draining"])
 
+    async def the_focused_block_keeps_the_rank_badge_colour(client: Client, monkeypatch: pytest.MonkeyPatch, seen: Seen) -> None:
+        nodes = _canned(monkeypatch, await held(client, "training"))
+        nodes["nodes"] = (machine("nod_a", 0, NOW),)
+        screen = ComputeScreen(client, "cmp_any", seen)
+        async with _opened(screen) as pilot:
+            drawn = screen.query_one("#nodes", Static)
+            await pilot.click(drawn, offset=(0, 0))
+            await _until(pilot, lambda: drawn.has_focus)
+            assert _badge_escape(0) in _ansi(drawn)
+
     async def one_that_was_replaced_is_counted_but_listed_only_under_its_group(client: Client, monkeypatch: pytest.MonkeyPatch, seen: Seen) -> None:
         nodes = _canned(monkeypatch, await held(client, "training"))
         nodes["nodes"] = (machine("nod_old", 0, NOW, state="deleted", terminated_at=NOW), machine("nod_new", 0, NOW), machine("nod_b", 1, NOW))
@@ -734,6 +761,19 @@ def describe_the_tasks_section() -> None:
 
             await _click(pilot, rows, "boom")
             await _until(pilot, lambda: "function: boom" in _said(tasks, "#status"))
+
+    async def the_focused_line_keeps_the_rank_badge_colour(client: Client, monkeypatch: pytest.MonkeyPatch, seen: Seen) -> None:
+        nodes = _canned(monkeypatch, await held(client, "training"))
+        nodes["nodes"] = (machine("nod_a", 0, NOW),)
+        _paged(monkeypatch, (_task("tsk_1", "nap", "succeeded"),))
+        screen = ComputeScreen(client, "cmp_any", seen)
+        async with _opened(screen) as pilot:
+            tasks = screen.query_one(Tasks)
+            rows = tasks.query_one("#rows", Static)
+            await _until(pilot, lambda: "nap" in _said(tasks, "#rows"))
+            rows.focus()
+            await _until(pilot, lambda: rows.has_focus)
+            assert _badge_escape(0) in _ansi(rows)
 
 
 def describe_cancelling_a_task() -> None:
