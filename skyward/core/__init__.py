@@ -17,6 +17,7 @@ from skyward.core.function import Group, Pending, Streaming, function, gather, s
 from skyward.core.provider import (
     AWS,
     GCP,
+    Akash,
     Container,
     Hyperstack,
     JarvisLabs,
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AWS",
+    "Akash",
     "GCP",
     "Accelerator",
     "Compute",

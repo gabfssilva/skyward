@@ -417,6 +417,18 @@ class VastAI(Provider, frozen=True, kw_only=True):
     limit: int = 500
 
 
+class Akash(Provider, frozen=True, kw_only=True):
+    """Akash Network's console."""
+
+    kind: ClassVar[str] = "akash"
+
+    api_key: Annotated[str | None, Credential, Env("AKASH_API_KEY")] = None
+    image: str | None = None
+    max_bid_uakt: int = 5_000_000
+    bid_poll_seconds: int = 120
+    request_timeout: int = 30
+
+
 class Verda(Provider, frozen=True, kw_only=True):
     """Verda."""
 
@@ -467,6 +479,7 @@ class Fake(Provider, frozen=True, kw_only=True):
 
 __all__ = [
     "AWS",
+    "Akash",
     "GCP",
     "SCALEWAY_ZONES",
     "Container",

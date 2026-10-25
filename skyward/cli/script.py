@@ -81,6 +81,7 @@ RESERVED = frozenset({"node", "url", "foreground"})
 
 FACTORIES: dict[str, Callable[[], Provider]] = {
     "aws": factories.AWS,
+    "akash": factories.Akash,
     "container": factories.Container,
     "fake": factories.Fake,
     "gcp": factories.GCP,

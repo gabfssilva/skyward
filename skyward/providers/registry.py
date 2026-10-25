@@ -8,6 +8,7 @@ but this installation cannot reach names the extra that would bring it.
 from collections.abc import Mapping
 from importlib import import_module
 
+from skyward.providers.akash import AkashProvider
 from skyward.providers.container import ContainerProvider
 from skyward.providers.fake import FakeProvider
 from skyward.providers.hyperstack import HyperstackProvider
@@ -40,6 +41,7 @@ def _optional(module: str, symbol: str) -> type[Catalog] | None:
 
 
 ADAPTERS: tuple[type[Catalog], ...] = (
+    AkashProvider,
     ContainerProvider,
     FakeProvider,
     HyperstackProvider,

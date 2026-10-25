@@ -24,6 +24,7 @@ from msgspec import structs
 from skyward.shared.providers import (
     AWS,
     GCP,
+    Akash,
     Container,
     Fake,
     Hyperstack,
@@ -98,6 +99,7 @@ FALLBACKS: Mapping[str, Callable[[], Mapping[str, str]]] = {
 
 __all__ = [
     "AWS",
+    "Akash",
     "GCP",
     "Container",
     "Fake",

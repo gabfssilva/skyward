@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         AWS,
         GCP,
         Accelerator,
+        Akash,
         Compute,
         ComputeView,
         Container,
@@ -156,6 +157,7 @@ RETRY = ("Lost", "Retry")
 
 __all__ = [
     "AWS",
+    "Akash",
     "Accelerator",
     "CallbackWriter",
     "Compute",
