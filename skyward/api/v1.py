@@ -183,6 +183,7 @@ class Spec(Struct, frozen=True, kw_only=True):
     provider: ProviderRef
     accelerator: str | None = None
     accelerator_count: int = 1
+    vram: float | None = None
     cpus: int | None = None
     memory_gb: int | None = None
     disk_gb: int | None = None

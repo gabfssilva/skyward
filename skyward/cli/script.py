@@ -13,7 +13,7 @@ build, ``[tool.skyward]`` is the rest of the compute, under the names
     #
     # [tool.skyward]
     # provider = "aws"
-    # accelerator = "A100"
+    # accelerator = "A100"                       # or { name = "RTX 5060 Ti", vram = 16 }
     #
     # [tool.skyward.nodes]
     # initial = 4
@@ -63,6 +63,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
 from skyward.core import provider as factories
 from skyward.core import usercode
+from skyward.core.accelerators import Accelerator
 from skyward.core.app import App, Entry
 from skyward.core.spec import canonical
 from skyward.shared.providers import Provider, split
@@ -151,14 +152,16 @@ class Script:
         ``sky.accelerators.A100()`` are one compute. A header's counts as written, as
         it has since headers first named computes: a name is only ever recomputed,
         never stored, so a header whose name moved would lose the machines it left up
-        and buy others.
+        and buy others. For the same reason a VRAM floor counts only when one is
+        asked for: the accelerators named before there was one keep their names.
         """
         app = self.app
         match self.work:
             case Whole():
                 accelerator = app.accelerator
             case Call():
-                accelerator = canonical(app.accelerator)
+                name, count, vram = canonical(app.accelerator)
+                accelerator = (name, count) if vram is None else (name, count, vram)
         wanted = (
             _account(app.provider),
             accelerator,
@@ -205,11 +208,18 @@ def _account(provider: Provider) -> str | tuple[str, Mapping[str, object]]:
 
 
 def _declared(metadata: _Metadata, declared: _Skyward) -> App:
+    def accelerator(written: str | _Accelerator | None) -> str | Accelerator | None:
+        match written:
+            case _Accelerator(name, vram):
+                return Accelerator(name, vram=vram)
+            case _:
+                return written
+
     if declared.provider not in FACTORIES:
         raise SystemExit(f"unknown provider '{declared.provider}'; known: {', '.join(sorted(FACTORIES))}")
     return App(
         provider=FACTORIES[declared.provider](),
-        accelerator=declared.accelerator,
+        accelerator=accelerator(declared.accelerator),
         cpus=declared.cpus,
         memory_gb=declared.memory_gb,
         region=declared.region,
@@ -301,6 +311,13 @@ class _Nodes(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     max: int | None = None
 
 
+class _Accelerator(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """An accelerator a header names with the least VRAM it must carry, for a name sold in several sizes."""
+
+    name: str
+    vram: float
+
+
 class _Image(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     """The image's fields a header may set: the interpreter and the packages come from PEP 723's own keys."""
 
@@ -316,7 +333,7 @@ class _Image(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 class _Skyward(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     provider: str
-    accelerator: str | None = None
+    accelerator: str | _Accelerator | None = None
     cpus: int | None = None
     memory_gb: int | None = None
     region: str | None = None

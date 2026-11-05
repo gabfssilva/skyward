@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import skyward as sky
+from skyward.core.compute import definition
 
 pytestmark = pytest.mark.local
 
@@ -61,6 +62,17 @@ def describe_asking_for_a_pool() -> None:
         def it_is_refused_where_the_name_was_written() -> None:
             with pytest.raises(AttributeError, match="unknown accelerator"):
                 sky.accelerators.H999()
+
+    def describe_when_it_names_the_vram_an_accelerator_must_carry() -> None:
+        def it_travels_to_the_daemon_as_a_floor_on_that_accelerator() -> None:
+            spec = definition([sky.Spec(provider=sky.Salad(), accelerator=sky.accelerators.RTX_5060TI(vram=16))])
+
+            assert [(wanted.accelerator, wanted.accelerator_count, wanted.vram) for wanted in spec.specs] == [("rtx-5060ti", 1, 16)]
+
+        def leaving_it_out_asks_for_any_size() -> None:
+            spec = definition([sky.Spec(provider=sky.Salad(), accelerator=sky.accelerators.RTX_5060TI())])
+
+            assert [wanted.vram for wanted in spec.specs] == [None]
 
     def describe_when_it_attaches_to_a_compute_that_is_not_there() -> None:
         def it_says_so_instead_of_provisioning_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

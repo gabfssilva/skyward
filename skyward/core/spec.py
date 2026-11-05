@@ -45,10 +45,10 @@ def bounds(nodes: NodeSpec) -> Nodes:
 
 
 
-def canonical(accelerator: str | Accelerator | None) -> tuple[str | None, int]:
-    """Which accelerator and how many, in the one shape the wire has for it.
+def canonical(accelerator: str | Accelerator | None) -> tuple[str | None, int, float | None]:
+    """Which accelerator, how many, and the least VRAM each must carry, in the one shape the wire has for it.
 
-    A raw name goes through the same normalization every offer went through, so
+    A name goes through the same normalization every offer went through, so
     ``"A100"``, ``"a100"`` and ``sky.accelerators.A100()`` are one request.
 
     Naming no accelerator is asking for none of them, so the count is zero and not
@@ -56,12 +56,12 @@ def canonical(accelerator: str | Accelerator | None) -> tuple[str | None, int]:
     particular model, and the count is what the spec is read back by.
     """
     match accelerator:
-        case Accelerator(name, count):
-            return name, count
+        case Accelerator(name, count, vram):
+            return resolve(name, None)[0], count, vram
         case str(name):
-            return resolve(name, None)[0], 1
+            return resolve(name, None)[0], 1, None
         case None:
-            return None, 0
+            return None, 0, None
 
 @dataclass(frozen=True, slots=True)
 class HealthChecker:

@@ -484,6 +484,7 @@ class Tools:
         provider: str,
         name: str | None = None,
         accelerator: str | None = None,
+        vram: float | None = None,
         nodes: Count = 1,
         region: str | None = None,
         cpus: int | None = None,
@@ -512,6 +513,8 @@ class Tools:
             A name to reach the compute by, besides its id.
         accelerator
             The accelerator each machine has: ``A100``, ``H100``, ``L4``. None asks for a machine without one.
+        vram
+            Least memory per accelerator, in GB, for a name sold in several sizes (an RTX 5060 Ti of 8 or 16 GB). Needs ``accelerator``.
         nodes
             How many machines.
         region
@@ -550,11 +553,14 @@ class Tools:
 
         if provider not in FACTORIES:
             raise ToolError(f"unknown provider '{provider}'; known: {', '.join(sorted(FACTORIES))}")
+        if vram is not None and accelerator is None:
+            raise ToolError("vram is a floor on an accelerator; name one with accelerator")
 
         account = FACTORIES[provider]()
         spec = compute_spec(
             account,
             accelerator=accelerator,
+            vram=vram,
             nodes=bounds(nodes),
             region=region,
             cpus=cpus,

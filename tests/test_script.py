@@ -170,6 +170,26 @@ def describe_reading_a_header() -> None:
             with pytest.raises(SystemExit, match=said):
                 read(header(tmp_path, f'provider = "aws"\nnodes = {nodes}'))
 
+    def describe_accelerator() -> None:
+        def a_name_is_taken_as_written(tmp_path: Path) -> None:
+            assert read(header(tmp_path, 'provider = "salad"\naccelerator = "RTX 5060 Ti"')).app.accelerator == "RTX 5060 Ti"
+
+        def a_table_carries_the_least_vram_it_must_have(tmp_path: Path) -> None:
+            script = read(header(tmp_path, 'provider = "salad"\naccelerator = { name = "RTX 5060 Ti", vram = 16 }'))
+
+            assert script.app.accelerator == Accelerator("RTX 5060 Ti", vram=16)
+
+        @pytest.mark.parametrize(
+            ("accelerator", "said"),
+            [
+                ('{ name = "RTX 5060 Ti", vrma = 16 }', "unknown field `vrma`"),
+                ("{ vram = 16 }", "missing required field `name`"),
+            ],
+        )
+        def it_refuses_a_table_that_does_not_say_what_it_means(tmp_path: Path, accelerator: str, said: str) -> None:
+            with pytest.raises(SystemExit, match=said):
+                read(header(tmp_path, f'provider = "salad"\naccelerator = {accelerator}'))
+
     def describe_plugins() -> None:
         @pytest.mark.parametrize(
             ("plugin", "said"),
@@ -400,6 +420,7 @@ def describe_the_compute_a_script_is_named_after() -> None:
             ('provider = "aws"', 'requires-python = ">=3.13"'),
             ('provider = "aws"\nplugins = [{ kind = "torch" }]', ""),
             ('provider = "aws"\nimage = { apt = ["git"] }', ""),
+            ('provider = "aws"\naccelerator = { name = "A100", vram = 80 }', ""),
             ('provider = "gcp"', ""),
         ],
     )
@@ -453,7 +474,14 @@ def describe_the_compute_a_script_is_named_after() -> None:
         def what_is_not_the_machines_is_not_part_of_it(tmp_path: Path, other: App) -> None:
             assert named(tmp_path, App(provider=AWS())) == named(tmp_path, other)
 
-        @pytest.mark.parametrize("spelled", ["A100", "a100", Accelerator("a100")])
+        @pytest.mark.parametrize(
+            ("accelerator", "name"),
+            [(None, "one-e59af6db"), (Accelerator("a100"), "one-26d4b2c5"), (Accelerator("rtx-5060ti"), "one-b4dda49d")],
+        )
+        def an_app_keeps_the_name_it_had_before_vram_could_be_asked_for(tmp_path: Path, accelerator: Accelerator | None, name: str) -> None:
+            assert named(tmp_path, App(provider=AWS(), accelerator=accelerator)) == name
+
+        @pytest.mark.parametrize("spelled", ["A100", "a100", Accelerator("a100"), Accelerator("A100")])
         def an_accelerator_is_what_it_resolves_to(tmp_path: Path, spelled: str | Accelerator) -> None:
             assert named(tmp_path, App(provider=AWS(), accelerator=spelled)) == named(tmp_path, App(provider=AWS(), accelerator="A100"))
 
@@ -463,6 +491,7 @@ def describe_the_compute_a_script_is_named_after() -> None:
                 App(provider=AWS(region="us-west-2")),
                 App(provider=AWS(), accelerator="H100"),
                 App(provider=AWS(), accelerator=Accelerator("a100", count=2)),
+                App(provider=AWS(), accelerator=Accelerator("a100", vram=80)),
                 App(provider=AWS(), plugins=[Torch()]),
             ],
         )

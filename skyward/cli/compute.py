@@ -154,6 +154,7 @@ def create_compute(
     provider: Annotated[str, Parameter(help="Provider kind (aws, runpod, vastai, …)")],
     name: Annotated[str | None, Parameter(help="Name to reach this compute by")] = None,
     accelerator: Annotated[str | None, Parameter(help="Accelerator to ask for (A100, H100, …)")] = None,
+    vram: Annotated[float | None, Parameter(help="Least VRAM per accelerator, in GB, for a name sold in several sizes. Needs --accelerator")] = None,
     nodes: Annotated[int, Parameter(help="How many machines")] = 1,
     region: Annotated[str | None, Parameter(help="Where to buy them")] = None,
     cpus: Annotated[int | None, Parameter(help="Least vCPUs per machine")] = None,
@@ -189,11 +190,14 @@ def create_compute(
     """
     if provider not in FACTORIES:
         raise SystemExit(f"unknown provider '{provider}'; known: {', '.join(sorted(FACTORIES))}")
+    if vram is not None and accelerator is None:
+        raise SystemExit("--vram is a floor on an accelerator; name one with --accelerator")
 
     account = FACTORIES[provider]()
     spec = compute_spec(
         account,
         accelerator=accelerator,
+        vram=vram,
         nodes=NodeBounds(initial=nodes),
         region=region,
         cpus=cpus,
@@ -616,6 +620,7 @@ def compute_spec(
     account: Provider,
     *,
     accelerator: str | None,
+    vram: float | None,
     nodes: NodeBounds,
     region: str | None,
     cpus: int | None,
@@ -632,6 +637,7 @@ def compute_spec(
             SpecRef(
                 provider=ProviderRef(kind=account.kind, name=account.name or account.kind),
                 accelerator=resolve(accelerator, None)[0],
+                vram=vram,
                 cpus=cpus,
                 memory_gb=memory_gb,
                 region=region,

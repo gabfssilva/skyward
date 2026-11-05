@@ -27,10 +27,16 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class Accelerator:
-    """A canonical accelerator name and how many of them a node should have."""
+    """An accelerator, how many of them a node should have, and the least memory each must carry.
+
+    ``vram`` is in GB and tells apart what one name sells in several sizes — an
+    RTX 5060 Ti of 8 GB or of 16 GB. Left unset, any size will do and the cheapest
+    is bought.
+    """
 
     name: str
     count: int = 1
+    vram: float | None = None
 '''
 
 FOOTER = '''def __getattr__(attribute: str) -> Callable[..., Accelerator]: ...
@@ -47,7 +53,7 @@ def stub(catalog_name: str) -> str:
     accelerator = CATALOG[catalog_name]
     doc = f"{accelerator.name.upper()}, {accelerator.vram:g} GB VRAM."
     return (
-        f"def {factory_name(catalog_name)}(count: int = 1) -> Accelerator:\n"
+        f"def {factory_name(catalog_name)}(count: int = 1, vram: float | None = None) -> Accelerator:\n"
         f'    """{doc}"""\n'
         f"    ...\n"
     )

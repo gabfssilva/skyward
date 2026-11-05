@@ -90,6 +90,7 @@ async def _candidates(spec: ComputeSpec, offers: OfferCache) -> list[Buy]:
         fitting = [
             offer for offer in page.items
             if _accelerators(offer, wanted)
+            and (wanted.vram is None or (offer.vram is not None and offer.vram >= wanted.vram))
             and (wanted.cpus is None or offer.cpus >= wanted.cpus)
             and (wanted.memory_gb is None or offer.memory_gb >= wanted.memory_gb)
             and (wanted.region is None or offer.region == wanted.region)

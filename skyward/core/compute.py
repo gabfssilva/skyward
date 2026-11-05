@@ -1005,11 +1005,12 @@ def _options(options: Options) -> OptionsRef:
 
 
 def _wire(spec: Spec) -> SpecRef:
-    accelerator, count = canonical(spec.accelerator)
+    accelerator, count, vram = canonical(spec.accelerator)
     return SpecRef(
         provider=ProviderRef(kind=spec.provider.kind, name=spec.provider.name or spec.provider.kind),
         accelerator=accelerator,
         accelerator_count=count,
+        vram=vram,
         cpus=spec.cpus,
         memory_gb=spec.memory_gb,
         region=spec.region,

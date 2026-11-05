@@ -292,6 +292,7 @@ def describe_creating_a_compute() -> None:
                 ({"provider": "nowhere"}, "unknown provider 'nowhere'"),
                 ({"provider": "fake", "plugins": {"nowhere": {}}}, "unknown plugin 'nowhere'"),
                 ({"provider": "fake", "plugins": {"torch": {"backend": "nowhere"}}}, "plugin torch"),
+                ({"provider": "fake", "vram": 16}, "vram is a floor on an accelerator"),
             ],
         )
         async def it_is_refused_before_anything_is_bought(alone: str, arguments: dict[str, Any], said: str) -> None:

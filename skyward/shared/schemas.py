@@ -452,6 +452,12 @@ class Spec(Struct, frozen=True):
     provider: ProviderRef
     accelerator: str | None = None
     accelerator_count: int = 1
+    vram: float | None = None
+    """The least memory, in GB, each accelerator must carry, when one name is sold in several sizes.
+
+    An offer that does not report its VRAM does not satisfy this, for the reason
+    ``architecture`` gives.
+    """
     cpus: int | None = None
     memory_gb: int | None = None
     region: str | None = None

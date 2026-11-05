@@ -17,10 +17,16 @@ from skyward.shared.accelerators import CATALOG
 
 @dataclass(frozen=True, slots=True)
 class Accelerator:
-    """A canonical accelerator name and how many of them a node should have."""
+    """An accelerator, how many of them a node should have, and the least memory each must carry.
+
+    ``vram`` is in GB and tells apart what one name sells in several sizes — an
+    RTX 5060 Ti of 8 GB or of 16 GB. Left unset, any size will do and the cheapest
+    is bought.
+    """
 
     name: str
     count: int = 1
+    vram: float | None = None
 
 
 def __getattr__(attribute: str) -> Callable[..., Accelerator]:
@@ -28,8 +34,8 @@ def __getattr__(attribute: str) -> Callable[..., Accelerator]:
     if name not in CATALOG:
         raise AttributeError(f"unknown accelerator: {attribute}")
 
-    def accelerator(count: int = 1) -> Accelerator:
-        return Accelerator(name, count)
+    def accelerator(count: int = 1, vram: float | None = None) -> Accelerator:
+        return Accelerator(name, count, vram)
 
     return accelerator
 
