@@ -65,6 +65,7 @@ from typing import Any, ClassVar, Self
 import asyncssh
 import httpx
 import msgspec
+import requests
 from salad_cloud_sdk import SaladCloudSdkAsync
 from salad_cloud_sdk.models import (
     ContainerConfiguration,
@@ -682,21 +683,41 @@ class SaladProvider:
         is answered ``name_conflict`` (a 400, where a 409 was expected), which names the very group
         this launch asked for. It is written down from that answer, because Salad's
         listing has been seen leaving out the group of a create that answered 504,
-        for as long as it ran. Nothing waits for Salad to
+        for as long as it ran.
+
+        A create with no answer at all — a timeout, a 5xx after the sdk's own retries,
+        a connection cut — may still have made the group, and that is the one Salad
+        then leaves out of its listing: written down by name all the same. Its
+        group is one :meth:`machines` never reports, so the control plane gives up on it as
+        a machine the provider no longer has and terminates it by that name, which
+        Salad answers whether or not the group was made. Nothing waits for Salad to
         allocate — a group it never places is reported by :meth:`machines` as one
         still waiting, and the control plane's provision deadline is what gives up
         on it.
         """
         group_name = _group_name(_binding_text(binding, "compute_id"), node)
+
+        def unanswered(error: Exception) -> None:
+            logger.bind(instance_id=group_name).warning("salad never answered the creation ({}); written down in case it was made", error)
+
         try:
             await self._sdk.container_groups.create_container_group(
                 self._group_body(group_name, binding),
                 self._organization,
                 self._project,
             )
+        except requests.RequestException as error:
+            unanswered(error)
         except ApiError as error:
-            if error.status != 409 and _problem(error) != "name_conflict":
-                raise
+            match error.status:
+                case int(status) if status == 408 or status >= 500:
+                    unanswered(error)
+                case 409:
+                    pass
+                case _ if _problem(error) == "name_conflict":
+                    pass
+                case _:
+                    raise
         return Machine(id=group_name, state="pending", user=SSH_USER, node=node)
 
     async def machines(self, binding: Binding) -> Mapping[str, Machine]:

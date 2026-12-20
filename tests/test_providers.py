@@ -21,6 +21,7 @@ import asyncssh
 import httpx
 import msgspec
 import pytest
+import requests
 from salad_cloud_sdk.net.transport.api_error import ApiError
 
 import skyward as sky
@@ -186,9 +187,12 @@ def describe_a_salad_container_group_nobody_wrote_down() -> None:
             self.created: list[Any] = []
             self.quota_full = False
             self.refusal: tuple[int, str | None] | None = None
+            self.silence: Exception | None = None
 
         async def create_container_group(self, body: Any, organization: str, project: str) -> None:
             self.created.append(body)
+            if self.silence:
+                raise self.silence
             if self.refusal:
                 status, problem = self.refusal
                 raise ApiError("Refused", status, SimpleNamespace(body={"type": problem, "status": status} if problem else {}))
@@ -289,6 +293,26 @@ def describe_a_salad_container_group_nobody_wrote_down() -> None:
         machine = await provider.launch(launching, "on_demand", "aaaa")
 
         assert machine.id == "skyward-cmp-1-aaaa", "the group the lost reply would have named, written down by name"
+
+    @pytest.mark.parametrize(
+        "silence",
+        [ApiError("504 error", 504), ApiError("Request timed out", 408), requests.ConnectionError("connection reset")],
+        ids=["gateway_timeout", "timeout", "connection_cut"],
+    )
+    async def it_is_written_down_when_salad_never_answers_its_creation(silence: Exception) -> None:
+        """A create Salad never answers may have made the group, and that group is one its listing leaves out.
+
+        Refused, the node kept no machine: nothing terminated it and nothing listed it, so it held a
+        replica of the account's quota for two months, a machine that never ran.
+        """
+        provider, groups = _salad({})
+        groups.silence = silence
+
+        machine = await provider.launch(launching, "on_demand", "aaaa")
+        await provider.terminate(launching, (machine.id,))
+
+        assert machine.id == "skyward-cmp-1-aaaa", "written down by name, in case the creation was made"
+        assert groups.deleted == ["skyward-cmp-1-aaaa"], "and taken down by that name, which Salad answers without listing it"
 
     async def it_is_not_launched_when_salad_refuses_it_for_anything_else() -> None:
         provider, groups = _salad({})
