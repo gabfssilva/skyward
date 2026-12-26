@@ -33,8 +33,8 @@ class Machine(Struct, frozen=True):
     """A machine as the provider currently sees it.
 
     Only what is needed to reach the machine and to place a peer next to it.
-    Everything else about a node — its rank, its price, what it is running — is
-    the control plane's business and is not asked of the provider.
+    Everything else about a node — its rank, what it is running — is the control
+    plane's business and is not asked of the provider.
 
     A machine that is gone is not a state: it is simply absent from
     :meth:`Provider.machines`. Terminated, shutting down, never existed — the
@@ -95,6 +95,9 @@ class Machine(Struct, frozen=True):
         each other: a WebSocket URL with ``{host}`` where a peer's ``private_host``
         goes, which every machine of the compute carries alike. ``private_host`` is
         then a name that is unique among the peers and that nothing dials directly.
+    price_per_hour : float | None
+        What the machine was sold at, for the providers whose offer quotes less
+        precisely than they sell. Absent, the price is the offer's.
     """
 
     id: str
@@ -109,6 +112,7 @@ class Machine(Struct, frozen=True):
     unreachable: str | None = None
     node: str | None = None
     peer_url: str | None = None
+    price_per_hour: float | None = None
 
 
 @runtime_checkable

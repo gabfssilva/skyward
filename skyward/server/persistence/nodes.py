@@ -100,12 +100,13 @@ class NodeStore:
         The first sighting starts the meter, even if the node is already leaving.
         A listing can beat the launch reply to it. Only the reply knows the market
         that sold, so it corrects the price without resetting the clock, address or
-        state the node has reached meanwhile.
+        state the node has reached meanwhile. A price the machine itself carries is
+        the one it was sold at, and wins over the offer's quote.
         """
-        price = (offer.spot_price if market == "spot" else offer.on_demand_price) if offer else None
+        quoted = (offer.spot_price if market == "spot" else offer.on_demand_price) if offer else None
         terms: dict[Column | str, object] = {
             NodeRow.market: market,
-            NodeRow.price_per_hour: price,
+            NodeRow.price_per_hour: quoted if machine.price_per_hour is None else machine.price_per_hour,
             NodeRow.billing_unit: offer.billing_unit if offer else None,
             NodeRow.accelerator: offer.accelerator if offer else None,
         }

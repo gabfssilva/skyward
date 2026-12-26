@@ -15,6 +15,7 @@ from typing import Any
 
 import msgspec
 import pytest
+from botocore.exceptions import ClientError
 
 from skyward.providers.aws import COMPUTE_TAG, AWSProvider
 from skyward.server.application.machines import Machines
@@ -26,7 +27,7 @@ from skyward.server.persistence.functions import BlobStore
 from skyward.server.persistence.nodes import NodeStore
 from skyward.shared.errors import CapabilityMismatchError
 from skyward.shared.providers import AWS
-from skyward.shared.schemas import ComputeCreate, ComputeSpec, Image, Market, NodeBounds, Offer, Page, ProviderRef, Spec, Worker
+from skyward.shared.schemas import ComputeCreate, ComputeSpec, Image, Market, Node, NodeBounds, Offer, Page, ProviderRef, Spec, Worker
 
 pytestmark = pytest.mark.local
 
@@ -47,12 +48,16 @@ BINDING: Mapping[str, Any] = {
 
 
 class Pages:
-    def __init__(self, instances: list[dict[str, Any]]) -> None:
-        self._instances = instances
+    def __init__(self, page: dict[str, Any]) -> None:
+        self._page = page
 
-    def paginate(self, **_: object) -> AsyncIterator[dict[str, Any]]:
+    def paginate(self, InstanceTypes: tuple[str, ...] = (), **_: object) -> AsyncIterator[dict[str, Any]]:  # noqa: N803
         async def pages() -> AsyncIterator[dict[str, Any]]:
-            yield {"Reservations": [{"Instances": list(self._instances)}]}
+            match self._page:
+                case {"SpotPriceHistory": quotes}:
+                    yield {"SpotPriceHistory": [quote for quote in quotes if quote["InstanceType"] in InstanceTypes]}
+                case page:
+                    yield page
 
         return pages()
 
@@ -98,8 +103,15 @@ class EC2:
             if instance["InstanceId"] in Resources:
                 instance["Tags"] = [*instance["Tags"], *Tags]
 
-    def get_paginator(self, _: str) -> Pages:
-        return Pages([] if self.lagging else self.instances)
+    def get_paginator(self, operation: str) -> Pages:
+        match operation:
+            case "describe_spot_price_history":
+                return Pages({"SpotPriceHistory": self.quotes()})
+            case _:
+                return Pages({"Reservations": [{"Instances": [] if self.lagging else list(self.instances)}]})
+
+    def quotes(self) -> list[dict[str, str]]:
+        return []
 
 
 class Zoned(EC2):
@@ -122,10 +134,46 @@ class Zoned(EC2):
         chosen = max(pools, key=self._price)
         return await super().create_fleet(**{**request, "LaunchTemplateConfigs": [{**config, "Overrides": [chosen]}]})
 
+    def quotes(self) -> list[dict[str, str]]:
+        zones = {subnet: zone for zone, subnet in SUBNETS.items()}
+        return [
+            {"InstanceType": instance, "AvailabilityZone": zones[subnet], "SpotPrice": str(price)}
+            for (instance, subnet), price in self.prices.items()
+        ]
+
     @property
     def zones(self) -> list[str]:
         """Where each machine sold so far is."""
         return [instance["Placement"]["AvailabilityZone"] for instance in self.instances]
+
+
+class Spreading(Zoned):
+    """One machine in each zone it is offered."""
+
+    async def create_fleet(self, **request: Any) -> dict[str, Any]:
+        config = request["LaunchTemplateConfigs"][0]
+        alone = {**request, "TargetCapacitySpecification": {**request["TargetCapacitySpecification"], "TotalTargetCapacity": 1}}
+        fleets = [
+            await super(Spreading, self).create_fleet(**{**alone, "LaunchTemplateConfigs": [{**config, "Overrides": [pool]}]})
+            for pool in config["Overrides"]
+        ]
+        return {"Instances": [sold for fleet in fleets for sold in fleet["Instances"]], "Errors": []}
+
+
+class Throttled(Pages):
+    def paginate(self, InstanceTypes: tuple[str, ...] = (), **_: object) -> AsyncIterator[dict[str, Any]]:  # noqa: N803
+        async def pages() -> AsyncIterator[dict[str, Any]]:
+            raise ClientError({"Error": {"Code": "RequestLimitExceeded", "Message": "slow down"}}, "DescribeSpotPriceHistory")
+            yield {}
+
+        return pages()
+
+
+class Unquoted(Zoned):
+    """Sells, and will not say at what price."""
+
+    def get_paginator(self, operation: str) -> Pages:
+        return Throttled({}) if operation == "describe_spot_price_history" else super().get_paginator(operation)
 
 
 def adapter(ec2: EC2) -> AWSProvider:
@@ -278,44 +326,43 @@ class Accounts:
         return self._aws
 
 
+async def _buying(tmp_path: Path, ec2: EC2, ceiling: float | None, machines: int = 1, offers: tuple[Offer, ...] = (M5A,)) -> list[Node]:
+    """Buy ``machines`` one after another for a compute already bound to :data:`M5A`, and return the node of each."""
+    await connect(tmp_path / "skyward.sqlite")
+    events, nodes = EventStore(), NodeStore()
+    computes = ComputeStore(events, nodes)
+    aws = adapter(ec2)
+
+    async def bound(compute_id: str, spec: ComputeSpec, offer: Offer, market: Market, public_key: str) -> Mapping[str, Any]:
+        return {**BINDING, "instance_type": offer.instance_type, "multi_subnet": True, "heterogeneous_instances": True}
+
+    async def released(binding: Mapping[str, Any]) -> None:
+        return None
+
+    aws.initialize = bound  # type: ignore[method-assign]
+    aws.release = released  # type: ignore[method-assign]
+    buyer = Machines(computes, nodes, Accounts(aws), Shelf(*offers), BlobStore(), events)  # type: ignore[arg-type]
+    spec = ComputeSpec(
+        specs=(Spec(provider=ProviderRef(kind="aws", name="aws"), cpus=8, max_hourly_cost=ceiling),),
+        nodes=NodeBounds(initial=machines),
+        image=Image(python="3.13"),
+        worker=Worker(concurrency=1, executor="thread"),
+    )
+    compute, _ = await computes.create(ComputeCreate(spec=spec), idempotency_key="given")
+    binding = await bound(compute.id, spec, M5A, "spot", "")
+    await computes.bind(
+        compute.id,
+        Infrastructure(provider_id="prv_1", offer_id=M5A.id, offer=M5A, binding=binding, private_key=keypair()[0], markets=("spot", "on_demand")),
+    )
+    bought: list[Node] = []
+    for _ in range(machines):
+        node = await nodes.request(compute.id, compute.generation)
+        await buyer.create(compute.id, node.id)
+        bought.append(await nodes.get(compute.id, node.id))
+    return bought
+
+
 def describe_a_ceiling_on_the_hourly_price() -> None:
-    async def _buying(tmp_path: Path, ec2: EC2, ceiling: float | None, machines: int = 1, offers: tuple[Offer, ...] = (M5A,)) -> list[Market]:
-        """Buy ``machines`` one after another for a compute already bound to :data:`M5A`, and say on which market each was sold."""
-        await connect(tmp_path / "skyward.sqlite")
-        events, nodes = EventStore(), NodeStore()
-        computes = ComputeStore(events, nodes)
-        aws = adapter(ec2)
-
-        async def bound(compute_id: str, spec: ComputeSpec, offer: Offer, market: Market, public_key: str) -> Mapping[str, Any]:
-            return {**BINDING, "instance_type": offer.instance_type, "multi_subnet": True, "heterogeneous_instances": True}
-
-        async def released(binding: Mapping[str, Any]) -> None:
-            return None
-
-        aws.initialize = bound  # type: ignore[method-assign]
-        aws.release = released  # type: ignore[method-assign]
-        buyer = Machines(computes, nodes, Accounts(aws), Shelf(*offers), BlobStore(), events)  # type: ignore[arg-type]
-        spec = ComputeSpec(
-            specs=(Spec(provider=ProviderRef(kind="aws", name="aws"), cpus=8, max_hourly_cost=ceiling),),
-            nodes=NodeBounds(initial=machines),
-            image=Image(python="3.13"),
-            worker=Worker(concurrency=1, executor="thread"),
-        )
-        compute, _ = await computes.create(ComputeCreate(spec=spec), idempotency_key="given")
-        binding = await bound(compute.id, spec, M5A, "spot", "")
-        await computes.bind(
-            compute.id,
-            Infrastructure(provider_id="prv_1", offer_id=M5A.id, offer=M5A, binding=binding, private_key=keypair()[0], markets=("spot", "on_demand")),
-        )
-        sold: list[Market] = []
-        for _ in range(machines):
-            node = await nodes.request(compute.id, compute.generation)
-            await buyer.create(compute.id, node.id)
-            bought = await nodes.get(compute.id, node.id)
-            assert bought.market is not None
-            sold.append(bought.market)
-        return sold
-
     async def it_keeps_the_fleet_out_of_a_zone_above_it(tmp_path: Path) -> None:
         ec2 = Zoned({M5A.instance_type: {"us-east-1a": 0.1265, "us-east-1b": 0.1632}})
 
@@ -342,7 +389,7 @@ def describe_a_ceiling_on_the_hourly_price() -> None:
     async def it_leaves_on_demand_as_the_fallback_when_that_is_within_it(tmp_path: Path) -> None:
         ec2 = Zoned({M5A.instance_type: {"us-east-1a": 0.45, "us-east-1b": 0.5}})
 
-        assert await _buying(tmp_path, ec2, 0.4) == ["on_demand"]
+        assert [node.market for node in await _buying(tmp_path, ec2, 0.4)] == ["on_demand"]
 
     async def it_holds_for_the_instance_the_compute_moves_to_when_its_own_is_above_it(tmp_path: Path) -> None:
         ec2 = Zoned({M5A.instance_type: {"us-east-1a": 0.15, "us-east-1b": 0.1632}, M6A.instance_type: {"us-east-1a": 0.135, "us-east-1b": 0.17}})
@@ -359,3 +406,43 @@ def describe_a_ceiling_on_the_hourly_price() -> None:
         await _buying(tmp_path, ec2, None)
 
         assert ec2.zones == ["us-east-1b"]
+
+
+def describe_the_price_a_machine_is_recorded_at() -> None:
+    async def it_is_the_one_of_the_zone_that_sold_it(tmp_path: Path) -> None:
+        ec2 = Zoned({M5A.instance_type: {"us-east-1a": 0.1265, "us-east-1b": 0.1632}, M6A.instance_type: {"us-east-1b": 0.9}})
+
+        [node] = await _buying(tmp_path, ec2, None)
+
+        assert (node.market, node.price_per_hour) == ("spot", 0.1632)
+
+    async def it_is_the_rate_card_for_one_bought_on_demand(tmp_path: Path) -> None:
+        ec2 = Zoned({M5A.instance_type: {"us-east-1a": 0.45, "us-east-1b": 0.5}})
+
+        [node] = await _buying(tmp_path, ec2, 0.4)
+
+        assert (node.market, node.price_per_hour) == ("on_demand", M5A.on_demand_price)
+
+    async def it_is_each_machines_own_when_one_fleet_spreads_over_zones() -> None:
+        ec2 = Spreading({"c6gd.2xlarge": {"us-east-1a": 0.1, "us-east-1b": 0.2}})
+        aws = adapter(ec2)
+        spread = {**BINDING, "multi_subnet": True}
+
+        bought = await asyncio.gather(aws.launch(spread, "spot", "nod_0"), aws.launch(spread, "spot", "nod_1"))
+
+        assert [machine.price_per_hour for machine in bought] == [0.1, 0.2]
+
+    async def it_is_read_back_off_a_machine_whose_launch_reply_was_lost() -> None:
+        ec2 = Zoned({"c6gd.2xlarge": {"us-east-1a": 0.1, "us-east-1b": 0.2}})
+        await adapter(ec2).launch(BINDING, "spot", "nod_0")
+
+        observed = await adapter(ec2).machines(BINDING)
+
+        assert [machine.price_per_hour for machine in observed.values()] == [0.2]
+
+    async def it_is_the_offers_when_aws_does_not_quote_one(tmp_path: Path) -> None:
+        ec2 = Unquoted({M5A.instance_type: {"us-east-1a": 0.1265, "us-east-1b": 0.1632}})
+
+        [node] = await _buying(tmp_path, ec2, None)
+
+        assert (node.market, node.price_per_hour) == ("spot", M5A.spot_price)

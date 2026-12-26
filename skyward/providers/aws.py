@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self
 import aioboto3
 import msgspec
 from aiobotocore.config import AioConfig
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 if TYPE_CHECKING:
     from types_aiobotocore_ec2.client import EC2Client
@@ -34,6 +34,7 @@ MIB = 1024
 COMPUTE_TAG = "skyward:compute"
 MANAGED_TAG = "skyward:managed"
 NODE_TAG = "skyward:node"
+PRICE_TAG = "skyward:price"
 IMAGE_TAG = "skyward:image"
 WARM_NAME = "skyward-warm-{tag}"
 SSH_USER = "ubuntu"
@@ -209,7 +210,7 @@ class AWSProvider:
         ``DescribeSpotPriceHistory`` with ``StartTime=now`` returns the price in
         force right now in each availability zone. We keep the minimum: the offer
         is a region, and what a caller pays in it is at least this. The zone is the
-        fleet's to pick, and it may be a dearer one.
+        fleet's to pick, and it may be a dearer one; :meth:`_quotes` has its price.
         """
         prices: dict[str, float] = {}
         now = datetime.now(UTC)
@@ -496,11 +497,13 @@ class AWSProvider:
         instance config, so the shape is written to a template, spent once, and deleted
         whether or not the fleet came up. A template is shared by the whole fleet, so the
         claim cannot ride on it: each machine is tagged with its node as soon as it has
-        an id, under the lock :meth:`machines` waits on.
+        an id, under the lock :meth:`machines` waits on. What its zone was asking goes on
+        it with the claim, so a machine whose launch reply is lost still says its price.
         """
         subnets: Mapping[str, str] = binding["subnets"]
         spread = bool(binding.get("multi_subnet"))
         zone = None if spread else await self._zone(ec2, binding)
+        quotes = await self._quotes(ec2, binding) if market == "spot" else {}
 
         template = await ec2.create_launch_template(
             LaunchTemplateName=f"skyward-{binding['compute_id']}-{uuid.uuid4().hex[:6]}",
@@ -514,34 +517,56 @@ class AWSProvider:
             with suppress(ClientError):
                 await ec2.delete_launch_template(LaunchTemplateId=template_id)
 
-        ids = [str(iid) for sold in fleet.get("Instances", []) for iid in sold.get("InstanceIds", [])]
         zones = {subnet: name for name, subnet in subnets.items()}
-        landed = next(
-            (zones[subnet] for sold in fleet.get("Instances", []) if (subnet := _subnet(sold)) in zones),
-            None,
-        )
+        sold = [(str(iid), zones.get(_subnet(entry))) for entry in fleet.get("Instances", []) for iid in entry.get("InstanceIds", [])]
+        landed = next((place for _, place in sold if place), None)
         logger.bind(component="aws", compute_id=binding["compute_id"]).debug(
             "a {} fleet of {} {} offered {} sold {} in {}",
-            market, len(orders), binding["instance_type"], zone or "every zone", len(ids), landed or "no zone",
+            market, len(orders), binding["instance_type"], zone or "every zone", len(sold), landed or "no zone",
         )
         if landed is not None and not spread:
             self._bought[binding["compute_id"]] = (landed, asyncio.get_running_loop().time())
 
+        filled = [(order, instance, quotes.get(place or "")) for order, (instance, place) in zip(orders, sold, strict=False)]
         async with asyncio.TaskGroup() as group:
-            for order, instance in zip(orders, ids, strict=False):
-                group.create_task(ec2.create_tags(Resources=[instance], Tags=_tags(f"skyward-{order.node}", node=order.node)))
+            for order, instance, price in filled:
+                tags = _tags(f"skyward-{order.node}", node=order.node, price=price)
+                group.create_task(ec2.create_tags(Resources=[instance], Tags=tags))
 
-        for order, instance in zip(orders, ids, strict=False):
-            order.sold.set_result(Machine(id=instance, state="pending", user=binding["user"], node=order.node))
+        for order, instance, price in filled:
+            order.sold.set_result(Machine(id=instance, state="pending", user=binding["user"], node=order.node, price_per_hour=price))
 
         errors = "; ".join(f"{error.get('ErrorCode')}: {error.get('ErrorMessage')}" for error in fleet.get("Errors", []))
         _refuse(
-            orders[len(ids):],
+            orders[len(sold):],
             CapabilityMismatchError(
-                f"fleet launched {len(ids)} of {len(orders)} {binding['instance_type']} in {zone or 'any zone'}: {errors}",
+                f"fleet launched {len(sold)} of {len(orders)} {binding['instance_type']} in {zone or 'any zone'}: {errors}",
                 provider=self._name,
             ),
         )
+
+    async def _quotes(self, ec2: EC2Client, binding: Binding) -> Mapping[str, float]:
+        """What each zone is asking for the compute's instance right now.
+
+        Read before the fleet and not after, so that nothing is waited for while a
+        machine is up and unclaimed. It only says what a purchase cost: an AWS that will
+        not answer leaves the machine at the offer's price, and does not stop the purchase.
+        """
+        now = datetime.now(UTC)
+        pages = ec2.get_paginator("describe_spot_price_history").paginate(
+            InstanceTypes=[binding["instance_type"]], ProductDescriptions=["Linux/UNIX"], StartTime=now, EndTime=now,
+        )
+        try:
+            return {
+                str(entry["AvailabilityZone"]): float(entry["SpotPrice"])
+                async for page in pages
+                for entry in page.get("SpotPriceHistory", [])
+            }
+        except (BotoCoreError, ClientError) as failure:
+            logger.bind(component="aws", compute_id=binding["compute_id"]).warning(
+                "no spot price per zone for {}, recording the offer's: {}", binding["instance_type"], failure,
+            )
+            return {}
 
     async def _zone(self, ec2: EC2Client, binding: Binding) -> str | None:
         """The zone the compute's machines live in: what EC2 lists, else what was bought moments ago.
@@ -782,12 +807,14 @@ def _fleet(binding: Binding, market: Market, template_id: str, subnets: Mapping[
     }
 
 
-def _tags(name: str, compute_id: str | None = None, node: str | None = None) -> list[TagTypeDef]:
+def _tags(name: str, compute_id: str | None = None, node: str | None = None, price: float | None = None) -> list[TagTypeDef]:
     tags: list[TagTypeDef] = [{"Key": "Name", "Value": name}, {"Key": MANAGED_TAG, "Value": "true"}]
     if compute_id:
         tags.append({"Key": COMPUTE_TAG, "Value": compute_id})
     if node:
         tags.append({"Key": NODE_TAG, "Value": node})
+    if price is not None:
+        tags.append({"Key": PRICE_TAG, "Value": str(price)})
     return tags
 
 
@@ -817,13 +844,16 @@ def _refuse(orders: tuple[_Order, ...], failure: Exception) -> None:
 
 
 def _machine(raw: Mapping[str, Any], user: str) -> Machine:
+    tags = {str(tag["Key"]): str(tag["Value"]) for tag in raw.get("Tags", [])}
+    price = tags.get(PRICE_TAG)
     return Machine(
         id=str(raw["InstanceId"]),
         state="running" if raw["State"]["Name"] == "running" else "pending",
         host=raw.get("PublicIpAddress"),
         user=user,
         private_host=raw.get("PrivateIpAddress"),
-        node=next((str(tag["Value"]) for tag in raw.get("Tags", []) if tag.get("Key") == NODE_TAG), None),
+        node=tags.get(NODE_TAG),
+        price_per_hour=None if price is None else float(price),
     )
 
 
