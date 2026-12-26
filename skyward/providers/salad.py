@@ -27,9 +27,17 @@ group*, load balancing across that group's replicas, so a group with two
 replicas has no way to reach one of them: every node is its own group of one,
 which is also what makes a node individually terminable.
 
-Nodes still cannot reach each other — the gateway is the only inbound and it is
-the daemon's — so :meth:`allows_cluster_formation` stays false and a compute
-here is a fleet of independent nodes.
+Nodes reach each other through the same gateway. Its bridge routes by the path
+a WebSocket asks for: ``/casty`` goes to the worker's cluster port, anything
+else to sshd, so the daemon keeps ``/`` and a peer's worker opens
+``wss://<dns>/casty`` for every connection it makes (:data:`PEER_URL`, which
+:mod:`skyward.worker.relay` dials). A node's domain name is its
+``private_host``, the one address that is unique among its peers. The cluster
+port admits members of the compute only — its TLS asks for a certificate the
+compute's authority signed — so it is no more open than sshd. A link held
+through the gateway is cut after a few minutes, these as much as the daemon's:
+casty sees the connection close and dials again, and what was on the wire at
+that moment is lost, as on any link that drops.
 
 Salad quotes one catalogue and sells two. ``list_gpu_classes`` is the only thing
 it prices over the API, and a GPU class's price is the whole of a node: Salad
@@ -55,6 +63,7 @@ import asyncio
 import base64
 import contextlib
 import re
+import shlex
 import ssl
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
@@ -88,11 +97,20 @@ from skyward.shared.observability import logger
 from skyward.shared.provider import Binding, Machine, MachineState, claimed
 from skyward.shared.providers import Salad
 from skyward.shared.schemas import ComputeSpec, Market, Offer
+from skyward.worker import worker
 
 SSH_USER = "root"
 DEFAULT_IMAGE = "saladtechnologies/misc:ubuntu24-dev"
 GATEWAY_PORT = 8888
 WEBSOCAT_URL = "https://github.com/vi/websocat/releases/download/v1.13.0/websocat.x86_64-unknown-linux-musl"
+PEER_PATH = "/casty"
+PEER_URL = f"wss://{{host}}{PEER_PATH}"
+"""Where a worker reaches a peer's: its gateway, on the path the bridge sends to the cluster port."""
+GATEWAY_ROUTE = (
+    f'case "$WEBSOCAT_URI" in {PEER_PATH}*) exec /usr/local/bin/websocat --binary - tcp:127.0.0.1:{worker.PORT} ;; '
+    "*) exec /usr/local/bin/websocat --binary - tcp:127.0.0.1:22 ;; esac"
+)
+"""Where a connection through the gateway goes, by the path its WebSocket asked for."""
 
 
 def _one_word(script: str) -> str:
@@ -221,7 +239,7 @@ NODE_COMMAND = (
     f"curl -fsSL -o /usr/local/bin/websocat {WEBSOCAT_URL} && "
     "chmod +x /usr/local/bin/websocat"
     ")) && "
-    f"exec /usr/local/bin/websocat --binary ws-l:[::]:{GATEWAY_PORT} tcp:127.0.0.1:22"
+    f"exec /usr/local/bin/websocat --binary --exit-on-eof --set-environment ws-l:[::]:{GATEWAY_PORT} sh-c:{shlex.quote(GATEWAY_ROUTE)}"
 )
 """What the container runs.
 
@@ -255,6 +273,11 @@ image's own sources are untouched. Any other distribution keeps its sources.
 The bridge binds ``[::]`` because the gateway reaches the container over IPv6: a
 listener on ``0.0.0.0`` passes every probe inside the container and still leaves
 the gateway answering 503, having found nothing to route to.
+
+Each connection the bridge takes runs :data:`GATEWAY_ROUTE`, which reads the
+path its WebSocket asked for from ``WEBSOCAT_URI`` (``--set-environment``) and
+only matches on it. ``--exit-on-eof`` closes a connection once either side is
+done, without which websocat warns that serving many clients leaks sockets.
 
 Writing to a file under ``/etc/ssh`` is avoided on purpose — Salad's WAF rejects
 a container group whose command contains that path — so sshd's two settings
@@ -567,7 +590,7 @@ class SaladProvider:
         return cls(provider_id, name, settings.api_key, relay_key, settings)
 
     def allows_cluster_formation(self, spec: ComputeSpec, offer: Offer) -> bool:
-        return False
+        return True
 
     async def offers(self) -> AsyncIterator[Offer]:
         """What the account may buy: every GPU class it can be sold, and every CPU-only size.
@@ -771,7 +794,9 @@ class SaladProvider:
                         host="127.0.0.1",
                         port=bridge.port,
                         user=SSH_USER,
+                        private_host=dns or None,
                         node=node,
+                        peer_url=PEER_URL if dns else None,
                     )
                 case unreachable:
                     machines[group_name] = Machine(

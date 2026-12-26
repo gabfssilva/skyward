@@ -46,6 +46,7 @@ from skyward.worker import distributed, ipc, plugins, stopping
 from skyward.worker.api import Info, instance_info
 from skyward.worker.journal import Health, Journal, Phase, append, task
 from skyward.worker.plugins import Plugin
+from skyward.worker.relay import Relays
 
 PORT = 25520
 SEED_TIMEOUT = 180.0
@@ -56,7 +57,9 @@ dependencies. Giving up ends the process, which says so in the journal, and the 
 """
 MAX_MESSAGE_BYTES = 1024 * 1024 * 1024
 """The largest message or answer the compute's cluster carries; a task's arguments and its result each travel inside one."""
-LIMITS = casty.Limits(message=MAX_MESSAGE_BYTES)
+WINDOW_BYTES = 16 * 1024 * 1024
+"""What a link may hold in flight: casty paces within it, and the default 256 KiB caps a 300 ms link at under 1 MB/s."""
+LIMITS = casty.Limits(message=MAX_MESSAGE_BYTES, window=WINDOW_BYTES)
 """What crosses the compute's cluster. Every member and the daemon's client must agree on it, or the handshake refuses."""
 COMPRESSION = casty.Compression(codecs=())
 """Compression is off: every payload is already an lz4 frame."""
@@ -829,16 +832,20 @@ async def main() -> None:
     admission = asyncio.Semaphore(CONCURRENCY + BUFFER)
     leaving = asyncio.Event()
 
-    cluster = casty.Cluster(
-        bind=f"0.0.0.0:{PORT}",
-        advertise=f"{os.environ['SKYWARD_PEER']}:{PORT}",
-        seeds=tuple(seed for seed in os.environ.get("SKYWARD_SEEDS", "").split(",") if seed),
-        name=os.environ["SKYWARD_COMPUTE"],
-        tls=material(),
-        compression=COMPRESSION,
-        limits=LIMITS,
-    )
+    advertised = f"{os.environ['SKYWARD_PEER']}:{PORT}"
     async with AsyncExitStack() as joined:
+        relays = joined.enter_context(Relays(url, advertised, PORT)) if (url := os.environ.get("SKYWARD_PEER_URL")) else None
+        cluster = casty.Cluster(
+            bind=f"0.0.0.0:{PORT}",
+            advertise=advertised,
+            seeds=tuple(seed for seed in os.environ.get("SKYWARD_SEEDS", "").split(",") if seed),
+            name=os.environ["SKYWARD_COMPUTE"],
+            tls=material(),
+            compression=COMPRESSION,
+            limits=LIMITS,
+            address_map=relays.dial if relays else None,
+            replica_grace=timedelta(seconds=2) if relays else timedelta(milliseconds=200),
+        )
         async with asyncio.timeout(SEED_TIMEOUT):
             system = await joined.enter_async_context(casty.ActorSystem(cluster=cluster, runtime=casty.Runtime(threads=THREADS)))
         stack = ExitStack()

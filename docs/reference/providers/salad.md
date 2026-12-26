@@ -56,4 +56,12 @@ Two consequences follow from the gateway:
 - Its domain name addresses a container group and load balances across that group's replicas, so a node is its own group of one. That is also what makes a single node individually terminable.
 - It cannot carry the `Salad-Api-Key` header on a WebSocket upgrade, so the gateway is opened unauthenticated. A node is protected by its unguessable domain name and by sshd accepting Skyward's ephemeral key and nothing else.
 
-Nodes still have no way to reach each other, so cluster formation is rejected: a Salad compute is a fleet of independent nodes. Leave `options.cluster` unset or `False`.
+## Cluster
+
+Nodes form a cluster through the same gateway. The bridge routes each WebSocket by the path it asks for: `/casty` goes to the worker's cluster port, anything else to sshd, so the daemon keeps `/` and a worker reaches a peer at `wss://<peer's domain>/casty`, one WebSocket per connection. A node's gateway domain is its address among its peers. The cluster port admits members of the compute only, because its TLS asks for a certificate signed by the compute's authority.
+
+The gateway's limits carry over to the cluster:
+
+- It cuts a link it has held for a few minutes, a node-to-node link as much as the daemon's. The workers see the connection close and dial again within a second, and a message in flight at that moment is lost: a distributed collection's call can fail or time out then, and as with any call that fails, it may have taken effect.
+- A node whose gateway answers 503 cannot be dialled by its peers. It still dials them, and a connection either side opens carries both directions.
+- `options.cluster=False` keeps the old behaviour, a fleet of independent nodes.

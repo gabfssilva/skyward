@@ -310,6 +310,7 @@ class Node:
                 ("SKYWARD_RANK", str(self._rank)),
                 ("SKYWARD_PEERS", ",".join(self.peers)),
                 ("SKYWARD_SEEDS", ",".join(self._seeds)),
+                ("SKYWARD_PEER_URL", self._machine.peer_url or ""),
                 ("SKYWARD_SLOTS", str(self._concurrency)),
                 ("SKYWARD_BUFFER", str(self._buffer)),
                 ("SKYWARD_EXECUTOR", self._executor),

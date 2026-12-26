@@ -21,7 +21,7 @@ classifiers = [
 
 # What a bare node needs: it runs the worker and nothing else.
 dependencies = [
-    "casty>=0.30.2",
+    "casty>=0.31.6",
     "cloudpickle>=3.1",
     "loky>=3.5",
     "lz4>=4.3",

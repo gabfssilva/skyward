@@ -90,6 +90,11 @@ class Machine(Struct, frozen=True):
         machine from the moment it exists, and the control plane joins the two
         whenever it next looks. Absent on a machine that carries no claim,
         which is a machine of this compute that no row will ever own.
+    peer_url : str | None
+        How the workers of a compute whose machines share no network at all reach
+        each other: a WebSocket URL with ``{host}`` where a peer's ``private_host``
+        goes, which every machine of the compute carries alike. ``private_host`` is
+        then a name that is unique among the peers and that nothing dials directly.
     """
 
     id: str
@@ -103,6 +108,7 @@ class Machine(Struct, frozen=True):
     completion: float | None = None
     unreachable: str | None = None
     node: str | None = None
+    peer_url: str | None = None
 
 
 @runtime_checkable

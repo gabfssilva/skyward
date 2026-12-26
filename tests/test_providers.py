@@ -9,6 +9,7 @@ import asyncio
 import base64
 import contextlib
 import os
+import shlex
 import subprocess
 from collections.abc import Mapping
 from dataclasses import replace
@@ -30,6 +31,9 @@ from skyward.providers.registry import REGISTRY
 from skyward.providers.runpod import RunPodProvider, _deploy_input, _machine
 from skyward.providers.salad import (
     BANDWIDTH_CHECK,
+    GATEWAY_ROUTE,
+    NODE_COMMAND,
+    PEER_URL,
     RELAY_COMMAND,
     RELAY_SCRIPT,
     SaladProvider,
@@ -924,8 +928,28 @@ def describe_a_salad_node_reached_over_the_relay() -> None:
                 assert after["skyward-cmp-1-aaaa"].state == "running"
                 assert after["skyward-cmp-1-aaaa"].host == "127.0.0.1", "a loopback port, like any other provider's host"
                 assert len(relay.commands) == 2, "one session sounded it each pass; the bridge opens one per connection"
+                assert after["skyward-cmp-1-aaaa"].private_host == "aaaa.salad.cloud", "its peers know it by its gateway's domain"
+                assert after["skyward-cmp-1-aaaa"].peer_url == PEER_URL, "and reach it through that gateway, whichever way the daemon took"
             finally:
                 await provider.release({"compute_id": "cmp_1"})
+
+    def describe_the_gateways_route() -> None:
+        """One port, two destinations: the path a WebSocket asks for is where it goes."""
+
+        def _destination(uri: str) -> str:
+            script = GATEWAY_ROUTE.replace("exec /usr/local/bin/websocat --binary - ", "echo ")
+            return subprocess.run(["sh", "-c", script], env={"WEBSOCAT_URI": uri}, capture_output=True, text=True, check=True).stdout.strip()
+
+        def it_takes_a_peer_to_the_cluster() -> None:
+            assert _destination("/casty") == "tcp:127.0.0.1:25520"
+
+        def it_takes_anybody_else_to_sshd() -> None:
+            assert _destination("/") == "tcp:127.0.0.1:22", "the daemon's way in"
+            assert _destination("/anything") == "tcp:127.0.0.1:22"
+
+        def it_is_the_route_the_bridge_runs() -> None:
+            assert NODE_COMMAND.endswith(f"sh-c:{shlex.quote(GATEWAY_ROUTE)}")
+            assert PEER_URL.format(host="aaaa.salad.cloud") == "wss://aaaa.salad.cloud/casty", "the path the route sends to the cluster"
 
     async def it_says_when_salads_ssh_server_never_answers(monkeypatch: pytest.MonkeyPatch) -> None:
         """On some nodes the relay's port takes the connection and never sends its banner, for as long as the node lives."""
