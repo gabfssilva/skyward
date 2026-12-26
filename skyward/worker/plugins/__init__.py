@@ -17,6 +17,7 @@ from skyward.shared.errors import UnsupportedPluginError
 from skyward.shared.schemas import Image, PluginRef
 from skyward.worker.api import Info
 from skyward.worker.plugins.accelerate import Accelerate
+from skyward.worker.plugins.actors import Actors
 from skyward.worker.plugins.cuml import Cuml
 from skyward.worker.plugins.huggingface import HuggingFace
 from skyward.worker.plugins.jax import Jax
@@ -31,6 +32,7 @@ from skyward.worker.plugins.torch import Torch
 __all__ = [
     "PLUGINS",
     "Accelerate",
+    "Actors",
     "Cuml",
     "HuggingFace",
     "Jax",
@@ -58,6 +60,7 @@ PLUGINS: dict[str, type[Plugin]] = {
     Accelerate.kind: Accelerate,
     Mig.kind: Mig,
     Mps.kind: Mps,
+    Actors.kind: Actors,
 }
 
 

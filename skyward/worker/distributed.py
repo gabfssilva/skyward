@@ -26,7 +26,7 @@ import asyncio
 import builtins
 import itertools
 import threading
-from collections.abc import Callable, Hashable, Mapping, MutableMapping
+from collections.abc import Callable, Coroutine, Hashable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Literal
@@ -63,6 +63,7 @@ others already configured.
 class Cluster:
     loop: asyncio.AbstractEventLoop
     collections: casty.Collections
+    system: casty.ActorSystem
     held: builtins.set[object] = field(default_factory=builtins.set)
     """Every collection object built here, kept for as long as the worker lives.
 
@@ -78,7 +79,7 @@ _cluster: Cluster | None = None
 def bind(system: casty.ActorSystem, loop: asyncio.AbstractEventLoop) -> None:
     """Hand the worker's cluster to the user's code. Called once, by the worker."""
     global _cluster
-    _cluster = Cluster(loop, casty.Collections(system))
+    _cluster = Cluster(loop, casty.Collections(system), system)
 
 
 def unbind() -> None:
@@ -486,3 +487,16 @@ def barrier(name: str, parties: int) -> Barrier:
 
 def lock(name: str, ttl: float = 30.0, timeout: float | None = None) -> Lock:
     return Lock(name, ttl, timeout)
+
+
+def actors[T](work: Callable[[casty.ActorSystem], Coroutine[object, object, T]]) -> T:
+    """Run ``work`` on the worker's event loop, handed the cluster's actor system, and wait for what it returns.
+
+    The system is the compute's own casty cluster, so a ref it makes reaches any node. Its actor types are the ones
+    the workers started with, :class:`skyward.plugins.Actors` being how a user's are among them. ``work`` runs where
+    the system does, which a task's thread is not, and a task under the ``process`` or ``loky`` executor has no system
+    at all.
+    """
+    if _cluster is None:
+        raise NotOnANodeError("the cluster's actors are reachable from a task in the worker's own process, on a node")
+    return asyncio.run_coroutine_threadsafe(work(_cluster.system), _cluster.loop).result()

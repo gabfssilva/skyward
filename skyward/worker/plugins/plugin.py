@@ -63,6 +63,15 @@ class Plugin(Struct, frozen=True):
         """
         return ()
 
+    def actors(self) -> Sequence[str]:
+        """Modules the worker imports before it joins the cluster, by dotted name.
+
+        casty hosts only the actor types a node declared when it started, so a type
+        defined in a module imported later — by a task, say — is one the cluster
+        never routes to. Importing the module here is what declares its types.
+        """
+        return ()
+
     @contextmanager
     def setup(self, info: Info) -> Iterator[None]:
         """The worker's lifetime, on the node.

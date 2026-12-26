@@ -101,7 +101,7 @@ if TYPE_CHECKING:
     from skyward.shared.schemas import ComputeState, NodeState, TaskState
     from skyward.worker import metrics, plugins, storage
     from skyward.worker.api import CallbackWriter, Info, instance_info, is_head, redirect_output, shard, silent, stderr, stdout
-    from skyward.worker.distributed import Consistency, DistributedRegistry, barrier, counter, dict, lock, queue, registry, set
+    from skyward.worker.distributed import Consistency, DistributedRegistry, actors, barrier, counter, dict, lock, queue, registry, set
     from skyward.worker.journal import emit
     from skyward.worker.storage import Storage
 
@@ -113,7 +113,7 @@ nothing else. Routing them through the SDK would put httpx on a machine whose on
 job is to run somebody's training loop.
 """
 
-SHARED = ("Consistency", "DistributedRegistry", "barrier", "counter", "dict", "lock", "queue", "registry", "set")
+SHARED = ("Consistency", "DistributedRegistry", "actors", "barrier", "counter", "dict", "lock", "queue", "registry", "set")
 """The compute's own state, out of ``skyward.worker.distributed``. Same reason."""
 
 EVENTS = (
@@ -232,6 +232,7 @@ __all__ = [
     "Volume",
     "Vultr",
     "accelerators",
+    "actors",
     "app",
     "barrier",
     "counter",

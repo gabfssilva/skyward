@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import importlib
 import os
 import sys
 import traceback
@@ -829,6 +830,8 @@ async def main() -> None:
 
     refs = msgspec.json.decode(os.environ.get("SKYWARD_PLUGINS", "[]"), type=tuple[PluginRef, ...])
     installed = plugins.resolve(refs)
+    for module in (module for plugin in installed for module in plugin.actors()):
+        importlib.import_module(module)
     admission = asyncio.Semaphore(CONCURRENCY + BUFFER)
     leaving = asyncio.Event()
 
