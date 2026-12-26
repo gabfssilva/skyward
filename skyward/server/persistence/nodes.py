@@ -4,6 +4,7 @@ from typing import Any
 
 import msgspec
 from piccolo.columns import Column
+from piccolo.querystring import QueryString
 
 from skyward.server.persistence.store import ident, now, once, packed, unpacked
 from skyward.server.persistence.tables import NodeRow
@@ -93,46 +94,40 @@ class NodeStore:
             (NodeRow.compute_id == compute) & NodeRow.state.is_in(list(LIVE)) & (NodeRow.generation < generation),
         ).run()
 
-    async def launched(self, node_id: str, machine: Machine, offer: Offer | None = None, market: Market | None = None) -> None:
+    async def launched(self, node_id: str, machine: Machine, offer: Offer | None = None, market: Market | None = None, *, adopted: bool = False) -> None:
         """The provider answered with an id. Now the row can point at something.
 
-        This is also when the meter starts: the machine exists and bills from here,
-        so the price it was bought at — the offer's price on the market that sold —
-        is stamped on the row, where it stays true even after the offer cache has
-        moved on.
+        The first sighting starts the meter, even if the node is already leaving.
+        A listing can beat the launch reply to it. Only the reply knows the market
+        that sold, so it corrects the price without resetting the clock, address or
+        state the node has reached meanwhile.
         """
         price = (offer.spot_price if market == "spot" else offer.on_demand_price) if offer else None
-        await self._machine(node_id, machine, "provisioning", extra={
-            NodeRow.launched_at: now(),
+        terms: dict[Column | str, object] = {
             NodeRow.market: market,
             NodeRow.price_per_hour: price,
             NodeRow.billing_unit: offer.billing_unit if offer else None,
             NodeRow.accelerator: offer.accelerator if offer else None,
-        })
+        }
+        row = (NodeRow.id == node_id) & (NodeRow.state != "deleted")
+        first = await NodeRow.update({
+            **await _machine(machine),
+            **terms,
+            NodeRow.launched_at: now(),
+            NodeRow.state: QueryString("CASE WHEN state = 'requested' THEN 'provisioning' ELSE state END"),
+        }).where(row & NodeRow.machine_id.is_null()).returning(NodeRow.id).run()
+        if not first and not adopted:
+            await NodeRow.update({**terms, NodeRow.revision: NodeRow.revision + 1}).where(row & (NodeRow.machine_id == machine.id)).run()
 
     async def reachable(self, node_id: str, machine: Machine) -> None:
         """The machine has an address. Somebody can now try to log into it."""
-        await self._machine(node_id, machine, "connecting")
+        await NodeRow.update({**await _machine(machine), NodeRow.state: "connecting"}).where(
+            (NodeRow.id == node_id) & NodeRow.state.is_in(list(LIVE)),
+        ).run()
 
     async def seen(self, node_id: str, machine: Machine) -> None:
         """What the provider last said about a machine still short of an address, kept for whoever reads the node later."""
         await NodeRow.update({NodeRow.provider_binding: await packed(machine), NodeRow.revision: NodeRow.revision + 1}).where(NodeRow.id == node_id).run()
-
-    async def _machine(self, node_id: str, machine: Machine, state: NodeState, extra: dict[Column, Any] | None = None) -> None:
-        """The machine is kept whole, not filleted into columns.
-
-        What it takes to log into a machine is the provider's business and differs
-        between them — a port here, a root password there. The control plane has no
-        use for the parts and every use for the whole, so it stores the whole.
-        """
-        changes: dict[Column | str, Any] = {
-            NodeRow.machine_id: machine.id,
-            NodeRow.state: state,
-            NodeRow.address: machine.private_host or machine.host,
-            NodeRow.provider_binding: await packed(machine),
-            NodeRow.revision: NodeRow.revision + 1,
-        }
-        await NodeRow.update(changes | (extra or {})).where(NodeRow.id == node_id).run()
 
     async def of(self, compute: str) -> tuple[Node, ...]:
         rows = await NodeRow.objects().where(NodeRow.compute_id == compute).order_by(NodeRow.rank)
@@ -181,6 +176,16 @@ class NodeStore:
         if row is None:
             raise NotFoundError(f"no such node: {node_id}")
         return row
+
+
+async def _machine(machine: Machine) -> dict[Column | str, object]:
+    """Keep the provider's whole answer, including whatever it takes to log in."""
+    return {
+        NodeRow.machine_id: machine.id,
+        NodeRow.address: machine.private_host or machine.host,
+        NodeRow.provider_binding: await packed(machine),
+        NodeRow.revision: NodeRow.revision + 1,
+    }
 
 
 async def _to_node(row: NodeRow) -> Node:

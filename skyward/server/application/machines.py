@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 from time import monotonic
+from weakref import WeakValueDictionary
 
 import msgspec
 
@@ -112,6 +113,7 @@ class Machines:
         self._blobs = blobs
         self._events = events
         self._binding = asyncio.Lock()
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._baked: set[tuple[str, str]] = set()
         """Which compute has already had which environment offered to the provider, once."""
         self._progress: dict[str, tuple[str | None, datetime]] = {}
@@ -121,7 +123,19 @@ class Machines:
         self._listed: dict[str, float] = {}
         """When each compute was last listed, by the monotonic clock. Absent means never."""
 
+    def _lock(self, node_id: str) -> asyncio.Lock:
+        """A termination must see the result of any purchase already under way for this row.
+
+        The listing can still be empty when a purchase has succeeded. Keep the
+        row open until the reply is recorded, without delaying any other node.
+        """
+        return self._locks.setdefault(node_id, asyncio.Lock())
+
     async def create(self, compute_id: str, node_id: str) -> None:
+        async with self._lock(node_id):
+            await self._create(compute_id, node_id)
+
+    async def _create(self, compute_id: str, node_id: str) -> None:
         """Buy the machine one row is asking for, and write down what we got.
 
         Every row is bought on its own task, and the tasks run together: what had
@@ -169,10 +183,9 @@ class Machines:
         except Exception as failure:
             await self._refuse(compute_id, failure)
             raise
+        await self._nodes.launched(node_id, machine, offer=placed.offer, market=sold)
         self._refused.pop(compute_id, None)
         await self._computes.placed(compute_id)
-
-        await self._nodes.launched(node_id, machine, offer=placed.offer, market=sold)
         log.bind(instance_id=machine.id).info(
             "bought a {} on the {} market in {}",
             placed.offer.instance_type if placed.offer else adapter.kind,
@@ -589,7 +602,7 @@ class Machines:
         for node in pending:
             if node.machine is None and (machine := by_claim.get(claim(node.id))):
                 market_guess = infrastructure.markets[0] if infrastructure.markets else None
-                await self._nodes.launched(node.id, machine, offer=infrastructure.offer, market=market_guess)
+                await self._nodes.launched(node.id, machine, offer=infrastructure.offer, market=market_guess, adopted=True)
                 logger.bind(compute_id=compute.id, node_id=node.id, instance_id=machine.id).info(
                     "found the machine bought for rank {} before its reply arrived", node.rank
                 )
@@ -631,17 +644,18 @@ class Machines:
 
     async def terminate(self, compute_id: str, node_id: str) -> None:
         """Stop paying for it. Idempotent by nature: a machine already gone is a no-op."""
-        node = await self._nodes.get(compute_id, node_id)
-        if node.state != "deleting":
-            return
+        async with self._lock(node_id):
+            node = await self._nodes.get(compute_id, node_id)
+            if node.state != "deleting":
+                return
 
-        infrastructure = await self._computes.infrastructure(compute_id)
-        if node.machine and infrastructure.provider_id:
-            adapter = await self.adapter(infrastructure.provider_id)
-            logger.bind(compute_id=compute_id, node_id=node_id, instance_id=node.machine).info("terminating")
-            await adapter.terminate(infrastructure.binding, (node.machine,))
+            infrastructure = await self._computes.infrastructure(compute_id)
+            if node.machine and infrastructure.provider_id:
+                adapter = await self.adapter(infrastructure.provider_id)
+                logger.bind(compute_id=compute_id, node_id=node_id, instance_id=node.machine).info("terminating")
+                await adapter.terminate(infrastructure.binding, (node.machine,))
 
-        await self._nodes.observe(node_id, "deleted")
+            await self._nodes.observe(node_id, "deleted")
 
     async def release(self, compute_id: str) -> None:
         """Give back everything that was the compute's and not a machine's."""

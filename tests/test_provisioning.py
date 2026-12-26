@@ -217,7 +217,9 @@ class ScarceOffers:
         return Page(items=(EAST, BIGGER, WEST))
 
 
-async def bound_east(tmp_path: Path, provider: Scarce, **allowed: bool) -> tuple[Machines, ComputeStore, Compute, Infrastructure]:
+async def bound_east(
+    tmp_path: Path, provider: Scarce, *, markets: tuple[Market, ...] = ("spot",), **allowed: bool
+) -> tuple[Machines, ComputeStore, Compute, Infrastructure]:
     await connect(tmp_path / "skyward.sqlite")
     events = EventStore()
     nodes, blobs = NodeStore(), BlobStore()
@@ -232,7 +234,7 @@ async def bound_east(tmp_path: Path, provider: Scarce, **allowed: bool) -> tuple
     )
     compute, _ = await computes.create(ComputeCreate(spec=spec), idempotency_key="given")
     east = Infrastructure(
-        provider_id="prv_scarce", offer_id=EAST.id, offer=EAST, binding={"region": "east", "offer": EAST.id, **allowed}, private_key=KEY, markets=("spot",)
+        provider_id="prv_scarce", offer_id=EAST.id, offer=EAST, binding={"region": "east", "offer": EAST.id, **allowed}, private_key=KEY, markets=markets
     )
     await computes.bind(compute.id, east)
     return machines, computes, await computes.get(compute.id), east
@@ -472,7 +474,93 @@ def describe_a_compute_whose_provider_cannot_be_reached() -> None:
         assert placement.retry_at > now(), "a compute that cannot buy waits before asking again"
 
 
+class Delayed(Scarce):
+    """A purchase whose reply can lag behind both the listing and the request to give it back."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reply = asyncio.Event()
+        self.listed = False
+        self.billed: dict[str, Machine] = {}
+        self.attempts = 0
+        self.released = False
+
+    async def launch(self, binding: Binding, market: Market, node: str) -> Machine:
+        if market == "spot":
+            raise RuntimeError("no spot capacity")
+        machine = Machine(id="replacement", state="pending", node=node)
+        self.billed[machine.id] = machine
+        self.selling.set()
+        await self.reply.wait()
+        return machine
+
+    async def machines(self, binding: Binding) -> Mapping[str, Machine]:
+        return self.billed if self.listed else {}
+
+    async def terminate(self, binding: Binding, machine_ids: tuple[str, ...]) -> None:
+        self.attempts += 1
+        if self.attempts == 1:
+            raise TimeoutError("temporary outage")
+        for machine_id in machine_ids:
+            self.billed.pop(machine_id)
+
+    async def release(self, binding: Binding) -> None:
+        self.released = True
+
+
 def describe_a_compute_being_deleted() -> None:
+    @pytest.mark.parametrize("reply", ["before_termination", "during_termination", "after_adoption"])
+    async def it_waits_for_a_pending_purchase_and_retries_its_termination(tmp_path: Path, reply: str) -> None:
+        provider = Delayed()
+        machines, computes, compute, _ = await bound_east(tmp_path, provider, markets=("spot", "on_demand"))
+        nodes, events = machines._nodes, EventStore()
+        tasks = TaskStore(computes, nodes, BlobStore(), events)
+        reconciler = Reconciler(computes, GenerationStore(computes), nodes, tasks, machines, events, Wakeup())
+        node = await nodes.request(compute.id, compute.generation)
+
+        async def first_termination() -> None:
+            with pytest.raises(TimeoutError, match="temporary outage"):
+                await machines.terminate(compute.id, node.id)
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            purchase = group.create_task(machines.create(compute.id, node.id))
+            await provider.selling.wait()
+            provider.listed = reply == "after_adoption"
+            await computes.delete(compute.id, compute.revision, "delete")
+            await reconciler.compute(compute.id)
+            retiring = await nodes.get(compute.id, node.id)
+            if reply == "before_termination":
+                provider.reply.set()
+                await purchase
+            group.create_task(first_termination())
+            await reconciler.compute(compute.id)
+            if not provider.reply.is_set():
+                waiting = await nodes.get(compute.id, node.id)
+                assert waiting.state == "deleting" and waiting.terminated_at is None
+                assert (await computes.get(compute.id)).status.state == "deleting"
+                assert not provider.released
+                provider.reply.set()
+
+        pending = await nodes.get(compute.id, node.id)
+        assert pending.state == "deleting" and pending.terminated_at is None
+        assert pending.machine == "replacement" and pending.launched_at is not None
+        assert pending.market == "on_demand" and pending.price_per_hour == EAST.on_demand_price
+        if reply == "after_adoption":
+            assert retiring.market == "spot"
+            assert pending.launched_at == retiring.launched_at
+        assert provider.attempts == 1 and not provider.released
+        assert (await computes.get(compute.id)).status.state == "deleting"
+
+        await machines.terminate(compute.id, node.id)
+        await reconciler.compute(compute.id)
+
+        ended = await nodes.get(compute.id, node.id)
+        assert ended.state == "deleted" and ended.terminated_at is not None
+        assert ended.terminated_at > pending.launched_at
+        assert not provider.billed and provider.released
+        final = await computes.get(compute.id)
+        assert final.status.state == "deleted" and final.cost > 0
+
     async def it_buys_nothing_for_a_row_still_asking(tmp_path: Path) -> None:
         """A pass that read the compute before the delete re-offers its rows; the purchase is where that has to stop."""
         await connect(tmp_path / "skyward.sqlite")
