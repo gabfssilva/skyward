@@ -1,0 +1,1095 @@
+<!doctype html>
+<html lang="en" data-view="__VIEW__" data-console="__CONSOLE__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Skyward</title>
+<style>
+:root{
+  color-scheme:light;
+  --color-text-primary:#18181B;--color-text-secondary:#71717A;
+  --color-border-primary:#E4E4E7;--color-border-secondary:#E4E4E7}
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --color-text-primary:#FAFAFA;--color-text-secondary:#A1A1AA;
+  --color-border-primary:#27272A;--color-border-secondary:#3F3F46}
+*{box-sizing:border-box}
+html,body{margin:0;background:transparent}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
+
+.sky{
+  --accent:#2F7A4F;--ok:#2F7A4F;--boot:#2C68B8;--warn:#C0841C;--bad:#C4423F;
+  --ink:var(--color-text-primary);--muted:var(--color-text-secondary);--faint:color-mix(in oklab,var(--color-text-secondary) 62%,transparent);
+  --line:var(--color-border-primary);--line-2:var(--color-border-secondary);
+  --hair:color-mix(in oklab,var(--color-text-primary) 9%,transparent);--edge:color-mix(in oklab,var(--color-text-primary) 14%,transparent);
+  --sans:var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,sans-serif);
+  --mono:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);
+  container:sky/inline-size;padding:2px 0 4px;
+  color:var(--ink);font-family:var(--sans);font-size:13px;line-height:1.45;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+[data-theme=dark] .sky{--accent:#5FBE85;--ok:#5FBE85;--boot:#6AA3EE;--warn:#E2A63C;--bad:#F26A63}
+.sky.fs{padding:22px 26px 28px}
+
+.ic{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.row{display:flex;align-items:center;gap:8px;min-width:0;height:24px}
+.row>*{flex:none}
+.row>.sp{flex:1}
+.name,.title,.cut{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.row>.name,.row>.title{flex:0 1 auto}
+.row>.cut{flex:0 9 auto}
+.name{font-size:14px;font-weight:600}
+.title{font-size:20px;font-weight:650;letter-spacing:-.02em}
+.faint{color:var(--faint)}
+.mono{font-family:var(--mono);font-size:11.5px}
+.meta,.facts,.sum{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;min-width:0}
+.meta{height:18px}
+.meta b,.facts b{color:var(--ink);font-weight:500}
+.meta>*{flex:none}
+/* Text gives way before chips do: the last item is cut first, a chip only once nothing else is left to cut. */
+.meta>.chips,.meta>.on{flex:0 1 auto;min-width:0;overflow:hidden}
+.meta>.cut,.meta>:last-child,.sum>:last-child{flex:0 1000 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.on{display:flex;gap:4px}
+.facts{flex-wrap:wrap;gap:2px 14px;margin-top:2px}
+
+.k-ok{--k:var(--ok)} .k-boot{--k:var(--boot)} .k-req{--k:var(--warn)} .k-bad{--k:var(--bad)}
+.dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--k,var(--edge))}
+.st{font-size:12px;color:var(--k,var(--muted));white-space:nowrap}
+.err{font-size:12px;color:var(--k,var(--bad));margin-top:8px;overflow-wrap:anywhere}
+.err:first-child{margin-top:0}
+
+.act{display:inline-flex;align-items:center;justify-content:center;height:24px;min-width:24px;padding:0 6px;border-radius:6px;color:var(--muted);font-size:12px}
+.go{color:var(--ink)}
+.on .go{font-weight:500}
+.chips{display:inline-flex;align-items:center;gap:3px}
+.chip{display:block;flex:none}
+.chip svg{display:block;width:12px;height:11px;overflow:visible}
+.chip polygon{stroke:transparent;stroke-width:1.25;vector-effect:non-scaling-stroke}
+.pick{display:inline-flex;gap:2px;font-size:12px}
+.pick button{color:var(--muted);padding:2px 7px;border-radius:5px}
+.pick button[aria-pressed=true]{color:var(--ink);font-weight:600}
+@media (hover:hover){
+  .act:hover,.pick button:hover{background:var(--hair);color:var(--ink)}
+  .tabs button:hover{color:var(--muted)}
+  .act.danger:hover{color:var(--bad)}
+  button.nd:hover{border-color:var(--edge)}
+  .go:hover,.li:hover .nm{text-decoration:underline;text-underline-offset:2px}
+  button.chip:hover polygon{stroke:var(--ink)}
+}
+
+.log{margin-top:8px;padding-left:10px;border-left:2px solid var(--hair);font-family:var(--mono);font-size:11.5px;line-height:18px;overflow:hidden}
+.log.tail{height:90px}
+.logline{display:grid;grid-template-columns:56px 14px minmax(0,1fr);gap:8px;white-space:nowrap}
+.logline span:first-child,.wait{color:var(--faint)}
+.logline span:nth-child(2){color:var(--muted)}
+.logline div{overflow:hidden;text-overflow:ellipsis}
+pre.help{font-family:var(--mono);font-size:11.5px;line-height:1.6;white-space:pre-wrap;margin:0}
+.run+.run{margin-top:14px;padding-top:12px;border-top:1px solid var(--hair)}
+
+.sum{align-items:baseline;gap:14px}
+.sum b{color:var(--ink);font-weight:600;font-size:14px}
+.row>.sum{flex:1}
+.list{margin-top:8px}
+.sec+.list{margin-top:0}
+.li{display:grid;grid-template-columns:7px minmax(0,1fr) auto 72px;align-items:center;gap:10px;width:100%;padding:7px 0;font-size:12.5px}
+/* The machine is cut before the name, and the run count never is. */
+.li .n{display:flex;align-items:baseline;gap:6px;min-width:0;font-weight:600;white-space:nowrap}
+.li .n>*{overflow:hidden;text-overflow:ellipsis}
+.li .m,.li .x{color:var(--muted);font-weight:400}
+.li .m{flex:1 1 0}
+.li .x{flex:none}
+.li .r{text-align:right;white-space:nowrap}
+.li.gone{color:var(--faint)} .li.gone .n{font-weight:500}
+.li.in .n{padding-left:12px;font-weight:400}
+.tiles+.list{margin-top:10px}
+
+.pv{flex:none;width:20px;height:18px;display:inline-flex;align-items:center;justify-content:center;color:var(--k,var(--muted))}
+.pv svg{display:block}
+.who{display:inline-flex;align-items:center;gap:6px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-top:14px}
+.tile{background:color-mix(in oklab,var(--ink) 2.5%,transparent);border:1px solid var(--hair);border-radius:12px;padding:14px 16px;min-width:0;cursor:pointer}
+.tile .hd{display:flex;align-items:center;justify-content:space-between;gap:10px;height:20px}
+.tile .nm{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13.5px;min-width:0;white-space:nowrap}
+.tile .nm>span:last-child{overflow:hidden;text-overflow:ellipsis}
+.st .n{color:var(--muted);margin-left:6px}
+.info{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:14px;row-gap:4px;margin-top:10px;font-size:12px;color:var(--muted)}
+.info>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px;min-width:0}
+.info b{color:var(--ink);font-weight:500}
+.info small{color:var(--faint);font-size:inherit}
+.info .mc{display:flex;align-items:center;gap:6px}
+.info .mc .tx{overflow:hidden;text-overflow:ellipsis}
+.info .acct{color:var(--faint);flex:none}
+.info .cost{text-align:right}
+.info .now:last-child{grid-column:1/-1}
+.info .sep{font-style:normal;color:var(--faint);margin:0 6px}
+.zone{margin-top:14px;padding-top:12px;border-top:1px solid var(--hair);height:96px}
+.tabs{display:flex;gap:14px;height:16px;margin-bottom:10px}
+.tabs button{font-size:11px;letter-spacing:.03em;color:var(--faint);line-height:16px;transition:color .15s}
+.tabs button.on{color:var(--ink)}
+.zone .wait{font-size:11px;line-height:16px;letter-spacing:.03em}
+.pages{display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none;height:56px}
+.pages::-webkit-scrollbar{display:none}
+.page{flex:0 0 100%;scroll-snap-align:start;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;min-width:0}
+.mb{display:flex;flex-direction:column;min-width:0}
+.mb .lb{font-size:11px;color:var(--faint);line-height:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mb .v{font-size:15px;font-weight:500;line-height:20px;letter-spacing:-.01em;white-space:nowrap}
+.mb .v small{font-size:11px;color:var(--muted);font-weight:400;margin-left:2px;letter-spacing:0}
+.mb.none{opacity:.55}
+.mb.none .v{color:var(--faint);font-weight:400}
+.trend{display:block;width:100%;height:18px;margin-top:4px}
+.trend .ln{fill:none;stroke:var(--accent);stroke-width:1.4;stroke-linejoin:round;stroke-linecap:round}
+.trend .dash{stroke:var(--hair);stroke-width:1.5;stroke-dasharray:3 4}
+
+.zone.big{padding-top:14px;height:133px}
+.big .tabs{margin-bottom:12px}
+.tabs .win{margin-left:auto;font-size:11px;line-height:16px;letter-spacing:.03em;color:var(--faint)}
+.big .pages{height:90px}
+.big .page{gap:22px}
+.big .mb .lb{line-height:14px}
+.big .mb .v,.big .mb .num{font-size:20px;font-weight:500;line-height:26px;letter-spacing:-.015em}
+.big .mb .v small{font-size:12px}
+.mb .r{font-size:11px;font-weight:400;letter-spacing:0;color:var(--faint);margin-left:8px}
+.big .mb svg{display:block;width:100%;height:44px;margin-top:6px}
+.big .mb svg[data-plot]{cursor:crosshair}
+.racks{margin-top:16px}
+.racks .tabs{margin-bottom:8px}
+.racks .win{margin-left:0}
+.racks .pages{height:auto}
+.rack{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-content:start}
+.rack.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.nd{display:block;height:94px;min-width:0;border:1px solid var(--hair);border-radius:10px;padding:10px 12px;font-size:12px;line-height:18px;color:var(--muted);white-space:nowrap}
+button.nd{background:color-mix(in oklab,var(--ink) 2.5%,transparent)}
+.nd.free{border-style:dashed}
+.nd>span{display:flex;align-items:center;gap:7px;min-width:0}
+.nd .chip{pointer-events:none}
+.nd .use{margin-left:auto;font-size:14px;font-weight:500;color:var(--ink)}
+.nd .use small{font-size:11px;font-weight:400;color:var(--muted);margin-left:1px}
+.nd .st{margin-left:auto}
+.nd .trend{height:22px;margin:6px 0 7px}
+.nd .ft{justify-content:space-between;font-size:11px;line-height:15px}
+.nd .ft small{font-size:inherit;color:var(--faint)}
+.nd .ft>*{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;font-size:inherit}
+
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:12px;font-weight:500;color:var(--muted);padding:0 10px 6px;white-space:nowrap}
+th:first-child,td:first-child{padding-left:0}
+th:last-child,td:last-child{padding-right:0}
+td{padding:8px 10px;border-top:1px solid var(--hair);font-size:12.5px;vertical-align:middle}
+tbody tr:first-child td{border-top:0}
+td b{font-weight:600}
+.offers{margin-top:8px}
+.sub{display:block;color:var(--muted);font-size:12px;margin-top:1px}
+.right{text-align:right}
+.track{display:inline-block;width:56px;height:4px;border-radius:2px;background:var(--hair);overflow:hidden;vertical-align:middle}
+.track i{display:block;height:100%;background:var(--accent)}
+.pg,.rank{display:inline-flex;align-items:center;gap:8px}
+.tag{font-size:11px;color:var(--faint);margin-left:6px}
+.tag.spot{color:var(--accent)}
+.nodes th:first-child,.nodes td:first-child{padding-left:8px}
+.nodes th:last-child,.nodes td:last-child{padding-right:8px}
+tr.mark td{background:var(--hair)}
+
+.fig{display:grid;gap:2px;min-width:0;align-content:start}
+.fig>.l,.chart>.l{font-size:12px;color:var(--muted)}
+.num{font-size:18px;font-weight:600;letter-spacing:-.015em;line-height:1.15;white-space:nowrap}
+.num small{font-size:12px;font-weight:500;color:var(--muted);letter-spacing:0;margin-left:2px}
+.chart{display:grid;gap:2px;min-width:0}
+.chart .val{display:flex;align-items:baseline;gap:8px;white-space:nowrap;min-width:0}
+.chart .val .r{font-size:12px;color:var(--muted)}
+.plot{margin-top:6px}
+.plot svg{display:block;width:100%;height:auto;overflow:visible;cursor:crosshair}
+.axis{display:flex;justify-content:space-between;font-size:11px;color:var(--faint);margin-top:2px}
+.mcharts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 26px;margin-top:12px}
+
+.fs .row{height:32px}
+.ov{margin-top:18px}
+.ov .chips{flex-wrap:wrap;gap:6px}
+.ov .chip svg{width:22px;height:20px}
+.groups{margin-top:14px;max-width:640px}
+.group{display:grid;grid-template-columns:52px repeat(3,minmax(0,1fr));gap:8px 18px;padding:12px 0;border-top:1px solid var(--hair);align-items:start}
+.group:first-child{border-top:0;padding-top:0}
+.group>.lbl{font-size:12px;font-weight:500;color:var(--muted);padding-top:3px}
+.sec{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;margin:28px 0 8px}
+.sec .pick{margin-left:auto}
+.fs .mcharts{grid-template-columns:repeat(4,minmax(0,1fr));margin-top:4px}
+.fs .log{margin-top:0}
+
+@container sky (max-width:900px){
+  .fs .mcharts{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container sky (max-width:440px){
+  .hide-n,.li .m,.big .mb .r{display:none}
+  .big .page{gap:14px}
+  .big .mb .v,.big .mb .num{font-size:16px}
+  .rack{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mcharts,.fs .mcharts{grid-template-columns:1fr}
+  .group{grid-template-columns:44px repeat(3,minmax(0,1fr));gap:8px 12px}
+}
+@media (max-width:440px){.sky.fs{padding:16px}}
+</style>
+</head>
+<body>
+<main id="app" class="sky"></main>
+<script>
+'use strict'
+/* One page for five tools: `data-view` says which one answered, `data-console` is the daemon whose console the links open.
+   The tool's answer arrives from the host; anything else is read through the same server's read-only tools,
+   which a host runs without asking. Only cancel calls a tool that changes anything. */
+const ROOT = document.documentElement
+const VIEW = ROOT.dataset.view
+const CONSOLE = ROOT.dataset.console
+const main = document.getElementById('app')
+
+/* ---------- markup: interpolations are escaped unless they already are markup ---------- */
+class Html { constructor(text) { this.text = text } }
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+const fill = (v) => v == null || v === false ? '' : v instanceof Html ? v.text : Array.isArray(v) ? v.map(fill).join('') : String(v).replace(/[&<>"']/g, (c) => ESC[c])
+const html = (strings, ...values) => new Html(strings.reduce((out, s, i) => out + s + (i < values.length ? fill(values[i]) : ''), ''))
+
+/* ---------- the host: JSON-RPC over postMessage ---------- */
+let lastId = 0
+const waiting = new Map()
+const send = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*')
+const request = (method, params) => new Promise((resolve, reject) => { const id = ++lastId; waiting.set(id, { resolve, reject }); send({ id, method, params }) })
+const notify = (method, params) => send({ method, params })
+const parse = (text) => { try { return JSON.parse(text) } catch { return text } }
+const textOf = (result) => result?.content?.find((block) => block.type === 'text')?.text ?? ''
+
+/* A call the host answers with an error is one it did not make: the user declined it, or the host failed it. A view stops reading on one, since a host that asks before every call would otherwise ask every few seconds. */
+class Refused extends Error {}
+
+async function call(name, args) {
+  const result = await request('tools/call', { name, arguments: args }).catch((error) => { throw new Refused(error.message) })
+  if (result?.isError) throw new Error(textOf(result) || `${name} failed`)
+  return parse(textOf(result))
+}
+
+const host = { mode: 'inline', modes: ['inline'] }
+let input = {}
+let failure = null
+
+window.addEventListener('message', (event) => {
+  if (event.source !== window.parent) return
+  const message = event.data
+  if (!message || message.jsonrpc !== '2.0') return
+  if (message.method === undefined) {
+    const pending = waiting.get(message.id)
+    if (!pending) return
+    waiting.delete(message.id)
+    if (message.error) pending.reject(new Error(message.error.message))
+    else pending.resolve(message.result)
+    return
+  }
+  switch (message.method) {
+    case 'ui/notifications/tool-input':
+      input = message.params?.arguments ?? {}
+      break
+    case 'ui/notifications/tool-result':
+      received(message.params)
+      break
+    case 'ui/notifications/host-context-changed':
+      context(message.params)
+      break
+    case 'ui/resource-teardown':
+      endLoop()
+      send({ id: message.id, result: {} })
+      break
+    case 'ping':
+      send({ id: message.id, result: {} })
+      break
+  }
+})
+
+/* `raw` answers with the daemon's resources whole, which the views do not draw: they read the brief answer instead. */
+const BRIEF = {
+  compute: () => call('get_compute', { ref: input.ref }),
+  computes: () => call('list_computes', { ...input, raw: false }),
+  offers: () => call('list_offers', { ...input, raw: false }),
+}
+async function received(result) {
+  if (result?.isError) { failure = textOf(result) || 'failed'; draw(); return }
+  try {
+    const view = VIEWS[VIEW](input.raw && BRIEF[VIEW] ? await BRIEF[VIEW]() : parse(textOf(result)))
+    stack.splice(0, Infinity, view)
+    show(view.first)
+  } catch (error) { failure = error.message; draw() }
+}
+
+function context(ctx) {
+  if (!ctx) return
+  if (ctx.theme) { ROOT.dataset.theme = ctx.theme; ROOT.style.colorScheme = ctx.theme }
+  for (const [name, value] of Object.entries(ctx.styles?.variables ?? {})) if (value) ROOT.style.setProperty(name, value)
+  if (ctx.availableDisplayModes) host.modes = ctx.availableDisplayModes
+  moved(ctx.displayMode)
+}
+
+new ResizeObserver(() => { if (host.mode === 'inline') notify('ui/notifications/size-changed', { height: Math.ceil(main.getBoundingClientRect().height) }) }).observe(main)
+
+/* ---------- the views: the one on screen on top, the ones it was opened from beneath it ---------- */
+const stack = []
+const current = () => stack.at(-1)
+/* A view opened from another is drawn whole: at full screen, or in place on a host that has none. */
+const whole = () => host.mode === 'fullscreen' || stack.length > 1
+
+function show(delay = 0) { draw(); loop(delay) }
+
+/* The host is in `mode` now. Leaving full screen, asked to or on its own, goes back to the view the others were opened from: its height is the one the chat kept. */
+function moved(mode) {
+  if (!mode || mode === host.mode) return false
+  host.mode = mode
+  if (mode === 'inline') stack.splice(1)
+  if (stack.length) show()
+  return true
+}
+
+/* A click opens the view `make` makes in place of the view it was made in, at full screen when the host has one: the chat
+   ignores the height of a full-screen view, so it stays where it is. Nothing is drawn until the host says which mode it is
+   in, since the whole view drawn inline would move the chat. */
+let going = false
+async function go(make) {
+  if (going) return
+  going = true
+  const from = current()
+  try {
+    const view = await make()
+    stack.push(view)
+    endLoop()
+    if (host.mode === 'inline' && host.modes.includes('fullscreen')) {
+      view.asked = true
+      moved((await request('ui/request-display-mode', { mode: 'fullscreen' }).catch(() => null))?.mode)
+      if (host.mode === 'fullscreen') return
+      view.asked = false
+    }
+    show()
+  } catch (error) { from.trouble = error.message; draw() } finally { going = false }
+}
+
+function goBack() {
+  const left = stack.pop()
+  endLoop()
+  if (!left.asked || host.mode !== 'fullscreen') { show(); return }
+  request('ui/request-display-mode', { mode: 'inline' }).catch(() => null).then((result) => { if (!moved(result?.mode) && host.mode === 'fullscreen') show() })
+}
+
+/* ---------- reading on: the view on screen says what to read again, and when ---------- */
+let timer
+let beat = 0
+let halted = false
+/* A reading that comes back once its view is off the screen, or reading again, is kept by the view and not drawn: one loop at a time. */
+function loop(delay = 0) {
+  endLoop()
+  const view = current(), mine = beat
+  if (halted || !view?.period) return
+  timer = setTimeout(async () => {
+    let again = true
+    try { again = await view.refresh(); view.trouble = null } catch (error) { view.trouble = error.message; halted = error instanceof Refused }
+    if (mine !== beat) return
+    draw()
+    if (again) loop(view.period)
+  }, delay)
+}
+function endLoop() { clearTimeout(timer); beat++ }
+
+function draw() {
+  const view = current()
+  PLOTS = []
+  main.className = whole() ? 'sky fs' : 'sky'
+  main.innerHTML = fill(failure ? html`<div class="err">${failure}</div>` : view ? view.draw() : '')
+  wire()
+  if (view?.reveal) { view.reveal = false; if (host.mode === 'fullscreen') main.querySelector('.mark')?.scrollIntoView({ block: 'nearest' }) }
+}
+
+let pressed = [0, 0]
+main.addEventListener('pointerdown', (event) => { pressed = [event.clientX, event.clientY] })
+main.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-act]')
+  /* A press that moved on a strip of metrics dragged it, and did not click the tile it is in. */
+  if (!target || (event.target.closest('.pages') && Math.hypot(event.clientX - pressed[0], event.clientY - pressed[1]) > 4)) return
+  const data = target.dataset
+  switch (data.act) {
+    case 'open': request('ui/open-link', { url: data.url }).catch(() => {}); break
+    case 'expand': request('ui/request-display-mode', { mode: 'fullscreen' }).then((result) => moved(result?.mode)).catch(() => {}); break
+    case 'go': go(async () => computeView(await call('get_compute', { ref: data.ref }), data.node || null)); break
+    case 'back': goBack(); break
+    default: current().act?.(data.act, data)
+  }
+})
+
+/* ---------- words and numbers ---------- */
+const now = () => Date.now()
+const pad = (n) => String(n).padStart(2, '0')
+function span(ms) {
+  const s = Math.max(0, Math.round(ms / 1000))
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60)
+  return d ? (h ? `${d}d ${h}h` : `${d}d`) : h ? (m ? `${h}h ${pad(m)}m` : `${h}h`) : m ? (s % 60 ? `${m}m ${pad(s % 60)}s` : `${m}m`) : `${s}s`
+}
+const usd = (v) => v == null ? '—' : v > 0 && v < 0.01 ? `$${v.toPrecision(2)}` : `$${v.toFixed(2)}`
+const spent = (v) => v == null ? '—' : v > 0 && v < 0.01 ? '<$0.01' : `$${v.toFixed(2)}`
+const since = (at) => `${span(now() - Date.parse(at)).split(' ')[0]} ago`
+const when = (at) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+const gb = (v) => `${Number(v.toFixed(v < 10 ? 1 : 0))} GB`
+const clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+const said = (error) => error ? `${error.code}: ${error.message}` : ''
+const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length
+const link = (path) => `${CONSOLE}${path}`
+
+const KINDS = {
+  ok: ['ready', 'succeeded'],
+  boot: ['provisioning', 'connecting', 'bootstrapping', 'running', 'dispatching', 'accepted', 'started'],
+  req: ['requested', 'queued', 'created', 'assigned', 'degraded', 'draining', 'cancel_requested'],
+  bad: ['failed', 'lost', 'timed_out', 'indeterminate'],
+}
+const kind = (state) => Object.keys(KINDS).find((k) => KINDS[k].includes(state)) ?? 'off'
+const FILL = { ok: 'var(--ok)', boot: 'var(--boot)', req: 'var(--warn)', bad: 'var(--bad)', off: 'var(--edge)' }
+const SETTLED = new Set(['succeeded', 'failed', 'cancelled', 'timed_out', 'indeterminate'])
+const tone = (state, load) => kind(state) !== 'ok' || load == null ? FILL[kind(state)] : `color-mix(in oklab, var(--ok) ${Math.round(38 + Math.max(0, Math.min(100, load)) * 0.62)}%, transparent)`
+
+const ICON = {
+  ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  back: '<path d="M15 18l-6-6 6-6"/>',
+}
+const icon = (name) => new Html(`<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`)
+const iconButton = (act, name, label) => html`<button class="act" data-act="${act}" title="${label}" aria-label="${label}">${icon(name)}</button>`
+const openButton = (path) => html`<button class="act" data-act="open" data-url="${link(path)}" title="Open in console" aria-label="Open in console">${icon('ext')}</button>`
+const stateTag = (state) => html`<span class="st k-${kind(state)}">${state}</span>`
+/* What went wrong takes the line it is drawn in, cut to fit and whole in its tooltip: a line of its own would move the chat. */
+const flag = (text, k = 'bad', tip = text) => html`<span class="st k-${k}" title="${tip}">${text}</span>`
+const fig = (num, label) => html`<div class="fig"><div class="num">${num}</div><div class="l">${label}</div></div>`
+const small = (value, unit) => html`${value}<small>${unit}</small>`
+const tally = (states) => states.reduce((counts, state) => counts.set(state, (counts.get(state) ?? 0) + 1), new Map())
+
+/* What was bought, or what was asked for until something is; where it runs is the provider's mark beside it. */
+function machine(compute) {
+  const offer = compute.offer
+  if (offer) return offer.accelerator ? `${offer.accelerator_count} × ${offer.accelerator}${offer.vram ? ` ${gb(offer.vram)}` : ''}` : offer.instance_type
+  const spec = compute.specs?.[0]
+  return spec?.accelerator ? `${spec.accelerator_count ?? 1} × ${spec.accelerator}` : ''
+}
+
+/* ---------- providers: an adapter's kind as its mark, the account by name only when it is not the kind ---------- */
+const provider = (c) => c.offer ? { kind: c.offer.kind, name: c.offer.provider_name } : { kind: c.specs?.[0]?.provider.kind, name: c.specs?.[0]?.provider.name }
+const account = ({ kind, name }) => name !== kind ? name : ''
+const LOGOS = {
+  akash: { viewBox: '0 0 24 20.91', d: 'M15 13.94L18.18 17.67L20.01 20.91L12 20.91L8 13.94L15 13.94ZM20 20.91L8 0L16 0L24 13.94L20 20.91ZM4 6.97L12 6.97L4 20.9L0 13.94L4 6.97Z' },
+  aws: { viewBox: '0 0 24 14.35', d: 'M6.76 5.21C6.76 5.51 6.8 5.75 6.85 5.92C6.92 6.1 7 6.29 7.11 6.5C7.15 6.56 7.16 6.63 7.16 6.68C7.16 6.76 7.12 6.84 7.01 6.92L6.51 7.26C6.48 7.28 6.44 7.3 6.41 7.31C6.37 7.32 6.34 7.33 6.3 7.33C6.22 7.33 6.14 7.29 6.06 7.22C5.95 7.1 5.86 6.97 5.77 6.84C5.68 6.69 5.6 6.53 5.53 6.37C4.9 7.1 4.12 7.47 3.18 7.47C2.51 7.47 1.97 7.28 1.58 6.9C1.19 6.51 0.99 6 0.99 5.36C0.99 4.69 1.23 4.13 1.72 3.72C2.21 3.31 2.85 3.1 3.67 3.1C3.95 3.1 4.23 3.12 4.52 3.16C4.82 3.2 5.12 3.27 5.44 3.34L5.44 2.75C5.44 2.15 5.31 1.72 5.06 1.48C4.81 1.23 4.38 1.11 3.76 1.11C3.48 1.11 3.2 1.14 2.9 1.21C2.61 1.29 2.32 1.37 2.04 1.49C1.95 1.53 1.85 1.56 1.76 1.59C1.72 1.6 1.67 1.61 1.63 1.61C1.52 1.61 1.46 1.53 1.46 1.37L1.46 0.97C1.46 0.85 1.48 0.75 1.52 0.69C1.58 0.62 1.66 0.56 1.74 0.53C2.02 0.38 2.36 0.26 2.75 0.17C3.16 0.06 3.57 0.01 3.99 0.02C4.94 0.02 5.64 0.23 6.09 0.66C6.52 1.09 6.75 1.75 6.75 2.63L6.75 5.21L6.76 5.21ZM3.52 6.43C3.79 6.43 4.06 6.38 4.35 6.28C4.63 6.19 4.89 6.01 5.1 5.77C5.23 5.62 5.33 5.45 5.38 5.26C5.42 5.07 5.46 4.84 5.46 4.57L5.46 4.23C5.21 4.17 4.97 4.13 4.72 4.1C4.47 4.06 4.22 4.05 3.97 4.05C3.44 4.05 3.04 4.15 2.78 4.37C2.52 4.58 2.39 4.89 2.39 5.28C2.39 5.66 2.49 5.94 2.69 6.13C2.88 6.33 3.16 6.43 3.52 6.43ZM9.93 7.29C9.79 7.29 9.69 7.26 9.63 7.21C9.57 7.16 9.51 7.05 9.46 6.9L7.59 0.73C7.55 0.62 7.53 0.52 7.51 0.41C7.51 0.28 7.58 0.21 7.71 0.21L8.49 0.21C8.64 0.21 8.74 0.23 8.8 0.29C8.86 0.33 8.91 0.45 8.96 0.6L10.3 5.88L11.55 0.6C11.59 0.44 11.63 0.33 11.7 0.29C11.74 0.26 11.8 0.23 11.85 0.22C11.9 0.21 11.96 0.2 12.02 0.21L12.65 0.21C12.81 0.21 12.91 0.23 12.97 0.29C13.04 0.33 13.09 0.45 13.13 0.6L14.39 5.95L15.77 0.6C15.82 0.44 15.87 0.33 15.93 0.29C15.97 0.26 16.02 0.23 16.08 0.22C16.13 0.21 16.18 0.2 16.24 0.21L16.98 0.21C17.11 0.21 17.18 0.27 17.18 0.41C17.18 0.45 17.17 0.49 17.16 0.53C17.15 0.6 17.13 0.67 17.11 0.73L15.19 6.9C15.14 7.06 15.08 7.17 15.02 7.22C14.97 7.24 14.92 7.27 14.87 7.28C14.82 7.29 14.77 7.3 14.71 7.3L14.03 7.3C13.88 7.3 13.77 7.27 13.71 7.22C13.64 7.16 13.59 7.06 13.56 6.9L12.32 1.75L11.09 6.89C11.05 7.05 11 7.15 10.94 7.21C10.87 7.26 10.76 7.29 10.62 7.29L9.93 7.29ZM20.19 7.5C19.77 7.5 19.36 7.46 18.96 7.36C18.56 7.26 18.25 7.16 18.04 7.04C17.91 6.97 17.83 6.89 17.8 6.82C17.76 6.75 17.75 6.67 17.75 6.59L17.75 6.19C17.75 6.02 17.81 5.94 17.93 5.94C17.98 5.94 18.03 5.95 18.07 5.96C18.12 5.98 18.19 6.01 18.27 6.04C18.55 6.16 18.84 6.26 19.15 6.32C19.47 6.39 19.78 6.42 20.1 6.42C20.6 6.42 21 6.33 21.27 6.15C21.35 6.1 21.43 6.03 21.49 5.96C21.56 5.88 21.61 5.79 21.64 5.69C21.67 5.6 21.68 5.5 21.68 5.4C21.69 5.29 21.67 5.19 21.63 5.09C21.59 5 21.54 4.91 21.47 4.84C21.32 4.69 21.05 4.55 20.66 4.42L19.5 4.06C18.92 3.88 18.49 3.61 18.23 3.25C18.1 3.08 18 2.9 17.93 2.7C17.86 2.51 17.83 2.3 17.83 2.09C17.83 1.76 17.9 1.46 18.04 1.21C18.19 0.95 18.38 0.73 18.62 0.55C18.86 0.37 19.13 0.23 19.45 0.14C19.77 0.04 20.1 0 20.45 0C20.63 0 20.81 0.01 20.99 0.03C21.17 0.06 21.34 0.09 21.51 0.12C21.67 0.16 21.82 0.2 21.96 0.25C22.11 0.3 22.22 0.34 22.3 0.39C22.39 0.44 22.47 0.51 22.54 0.59C22.56 0.63 22.58 0.67 22.59 0.72C22.61 0.76 22.61 0.81 22.61 0.85L22.61 1.23C22.61 1.4 22.54 1.49 22.42 1.49C22.32 1.47 22.22 1.44 22.12 1.39C21.64 1.18 21.12 1.07 20.59 1.08C20.13 1.08 19.77 1.15 19.53 1.3C19.28 1.45 19.15 1.68 19.15 2.01C19.15 2.24 19.23 2.43 19.39 2.58C19.55 2.73 19.85 2.88 20.27 3.02L21.4 3.38C21.98 3.56 22.39 3.82 22.64 4.14C22.89 4.47 23.01 4.85 23.01 5.26C23.01 5.6 22.94 5.92 22.8 6.19C22.66 6.46 22.46 6.7 22.22 6.89C21.97 7.09 21.67 7.23 21.33 7.34C20.97 7.45 20.6 7.5 20.19 7.5L20.19 7.5ZM21.7 11.38C19.07 13.32 15.26 14.35 11.98 14.35C7.38 14.35 3.24 12.65 0.11 9.83C-0.14 9.6 0.08 9.3 0.38 9.48C3.76 11.44 7.94 12.63 12.26 12.63C15.17 12.63 18.37 12.02 21.32 10.78C21.75 10.58 22.13 11.06 21.7 11.38L21.7 11.38ZM22.79 10.14C22.46 9.71 20.57 9.93 19.72 10.03C19.46 10.07 19.42 9.84 19.66 9.67C21.16 8.62 23.62 8.92 23.91 9.28C24.2 9.64 23.83 12.1 22.42 13.28C22.21 13.47 22 13.37 22.1 13.13C22.42 12.34 23.13 10.56 22.79 10.14L22.79 10.14Z' },
+  gcp: { viewBox: '0 0 24 19.25', d: 'M12.19 0C13.28 0.03 14.36 0.24 15.38 0.64C16.4 1.04 17.34 1.61 18.16 2.34L18.15 2.39L18.19 2.34C18.87 2.95 19.46 3.64 19.94 4.41C20.41 5.18 20.78 6.02 21.02 6.9C26.56 10.64 23.87 19.3 17.18 19.25L11.99 19.25L11.96 19.22L6.78 19.22C6.05 19.22 5.33 19.1 4.64 18.87C3.94 18.64 3.29 18.3 2.71 17.86L2.71 17.83L2.71 17.84C-0.97 15.01-0.92 9.45 2.96 6.9C2.9 6.91 3.01 6.88 2.96 6.9C3.32 5.56 3.97 4.32 4.88 3.27C5.78 2.21 6.9 1.38 8.17 0.81C9.43 0.25 10.81-0.03 12.19 0ZM11.83 4.15L11.83 4.15C11.14 4.17 10.46 4.33 9.83 4.62C9.2 4.91 8.63 5.33 8.16 5.84C8.15 5.84 8.13 5.85 8.11 5.86C8.91 6.02 9.68 6.32 10.37 6.75C11.06 7.18 11.67 7.73 12.17 8.38L9.16 11.39C8.98 11.01 8.72 10.67 8.39 10.41C8.06 10.16 7.67 9.98 7.26 9.91C6.84 9.83 6.42 9.86 6.02 9.98C5.62 10.11 5.25 10.33 4.95 10.62C4.66 10.92 4.44 11.29 4.31 11.69C4.19 12.09 4.16 12.51 4.24 12.93C4.31 13.34 4.48 13.73 4.74 14.06C5 14.39 5.34 14.65 5.72 14.83L5.72 14.83C6.05 14.98 6.42 15.06 6.78 15.06L11.98 15.06L11.98 15.1L11.99 15.09L17.18 15.09C20.71 15.16 20.71 9.82 17.18 9.89L17.18 9.38C17.19 8.6 17.03 7.83 16.71 7.13C16.39 6.42 15.91 5.8 15.32 5.3C14.35 4.52 13.08 4.11 11.83 4.15Z' },
+  hyperstack: { viewBox: '0 0 15.13 24', d: 'M4.36 12.31C4.45 16.02 7.2 19.07 10.77 19.61L10.77 24C4.91 23.44 0.28 18.63 0.01 12.68C0.01 12.56 0 12.31 0 12.31L0 9.25L4.26 9.25C3.57 9.02 2.94 8.7 2.34 8.31C1.66 7.85 1.09 7.24 0.66 6.47C0.3 5.84 0.09 5.06 0.02 4.15C0.02 4.11 0 3.55 0 3.55L0 0L4.36 0L4.36 3.31C4.36 3.87 4.53 4.32 4.87 4.64C5.2 4.96 5.67 5.21 6.25 5.37C6.84 5.54 9.75 6.18 10.55 6.42C10.63 6.44 10.7 6.47 10.77 6.49L10.77 0L15.13 0L15.13 6.51L10.85 6.51C11.54 6.75 12.19 7.06 12.79 7.47C13.48 7.92 14.04 8.54 14.48 9.31C14.83 9.93 15.04 10.71 15.11 11.63C15.11 11.66 15.13 12.22 15.13 12.22L15.13 15.77L10.77 15.77L10.77 12.57C10.77 12.57 10.77 12.44 10.77 12.42C10.77 11.88 10.6 11.45 10.27 11.13C9.93 10.81 9.47 10.57 8.88 10.4C8.29 10.23 5.39 9.59 4.58 9.35C4.51 9.33 4.43 9.31 4.36 9.28L4.36 12.31Z' },
+  jarvislabs: { viewBox: '0 0 20.98 24', d: 'M10.1 23.83C9.75 23.6 8.81 23.06 8.78 23.06C8.75 23.06 7.02 22.07 5.65 21.27C3.81 20.2 3.41 19.97 2.93 19.71C2.65 19.56 2.34 19.39 2.24 19.33C2.14 19.28 1.75 19.06 1.38 18.84L0.7 18.45L1.14 18.2C1.38 18.06 1.72 17.85 1.89 17.74C2.06 17.63 2.22 17.54 2.24 17.54C2.25 17.54 2.44 17.43 2.66 17.3C2.87 17.16 3.06 17.06 3.08 17.06C3.13 17.06 4.49 16.27 4.77 16.08C4.91 15.99 5.05 15.91 5.09 15.91C5.12 15.91 5.15 15.87 5.15 15.82C5.15 15.71 5.28 15.78 6.58 16.56C6.99 16.8 7.33 17 7.35 17C7.4 17 9.98 18.51 10.17 18.65C10.39 18.81 10.6 18.84 10.7 18.71C10.76 18.64 12.48 17.62 13.56 17.02C13.8 16.89 14.41 16.54 14.9 16.26C15.89 15.68 15.84 15.71 15.84 15.81C15.84 15.88 15.91 15.94 16.28 16.15C16.38 16.21 16.71 16.4 17.01 16.57C17.31 16.75 17.78 17.01 18.06 17.16C18.34 17.31 18.64 17.48 18.72 17.53C18.8 17.59 19.18 17.82 19.55 18.04L20.23 18.45L20.02 18.59C19.9 18.67 19.79 18.74 19.78 18.74C19.76 18.74 19.44 18.92 19.07 19.13C18.7 19.35 18.16 19.65 17.88 19.8C17.38 20.06 17.12 20.21 15.39 21.23C14.37 21.83 12.52 22.89 12.03 23.15C11.83 23.26 11.41 23.5 11.11 23.68C10.45 24.08 10.48 24.07 10.1 23.83ZM0.01 18.16C0.03 18.11 0.05 16.88 0.05 15.43C0.05 12.83 0.05 12.79 0.17 12.79C0.23 12.79 0.29 12.82 0.29 12.85C0.29 12.87 0.66 13.11 1.11 13.37C3.03 14.45 4.67 15.42 4.76 15.51C4.83 15.58 4.87 15.55 3.92 16.09C3.52 16.31 3.08 16.57 2.94 16.65C2.8 16.74 2.65 16.82 2.61 16.82C2.57 16.82 2.51 16.84 2.47 16.87C2.38 16.96 0.11 18.26 0.04 18.26C0 18.26-0.01 18.21 0.01 18.16ZM20.34 17.95C20.06 17.78 19.71 17.58 19.56 17.5C19.41 17.42 19.16 17.28 18.99 17.18C18.83 17.08 18.5 16.9 18.27 16.78C18.04 16.66 17.76 16.51 17.64 16.44C17.3 16.22 17.09 16.11 16.68 15.89C16.06 15.57 16.06 15.55 16.6 15.24C16.86 15.1 17.47 14.74 17.97 14.45C18.47 14.15 19.02 13.84 19.2 13.74C19.77 13.43 20.67 12.89 20.69 12.84C20.74 12.72 20.87 12.81 20.9 12.98C20.96 13.25 20.95 18.26 20.9 18.26C20.87 18.26 20.62 18.12 20.34 17.95ZM9.45 17.59C8.91 17.27 8.3 16.91 8.11 16.81C7.84 16.67 6.09 15.68 5.57 15.37C5.1 15.1 3.98 14.46 3.74 14.32C3.57 14.23 3.33 14.08 3.19 13.99C3.06 13.9 2.78 13.74 2.56 13.63C2.14 13.41 1 12.77 0.83 12.65C0.73 12.59 0.79 12.54 1.38 12.19C1.74 11.98 2.08 11.77 2.14 11.74C2.19 11.71 2.45 11.56 2.7 11.42C2.96 11.28 3.18 11.14 3.2 11.11C3.21 11.09 3.37 10.99 3.54 10.9C4.3 10.52 5.15 10 5.15 9.93C5.15 9.82 5.14 9.81 5.93 10.27C6.32 10.5 6.66 10.69 6.68 10.69C6.77 10.69 10.18 12.77 10.25 12.86C10.36 13.01 10.59 13 10.75 12.83C10.86 12.72 11.77 12.15 12.51 11.75C12.57 11.71 12.78 11.58 12.97 11.46C13.16 11.33 13.33 11.23 13.35 11.23C13.37 11.23 13.46 11.18 13.55 11.12C13.63 11.06 13.88 10.91 14.1 10.8C14.83 10.4 15.6 9.96 15.63 9.9C15.68 9.83 15.84 9.84 15.84 9.92C15.84 9.99 15.98 10.12 16.17 10.21C16.23 10.24 16.42 10.35 16.59 10.45C16.75 10.55 17.02 10.69 17.19 10.78C17.51 10.94 17.6 10.99 18.55 11.59C18.89 11.8 19.35 12.07 19.57 12.19C20.31 12.61 20.3 12.56 19.79 12.85C19.55 12.99 19.29 13.14 19.22 13.18C19.16 13.23 18.86 13.39 18.56 13.55C18.27 13.7 17.75 14 17.4 14.2C17.05 14.41 16.54 14.7 16.26 14.87C15.98 15.03 15.73 15.17 15.72 15.19C15.7 15.21 15.62 15.26 15.54 15.3C15.45 15.34 15.35 15.4 15.3 15.43C15.12 15.55 13.17 16.65 12.87 16.8C12.71 16.88 12.5 17 12.42 17.06C12.21 17.2 10.67 18.1 10.55 18.15C10.47 18.18 10.14 18.01 9.45 17.59ZM0.02 12.13C0.03 11.78 0.04 10.46 0.04 9.2L0.05 6.89L0.2 6.99C0.28 7.05 0.56 7.2 0.81 7.34C1.07 7.47 1.52 7.72 1.82 7.9C2.67 8.4 3.75 9.02 4.36 9.37L4.91 9.69L4.69 9.8C4.56 9.86 4.35 9.98 4.22 10.06C4.09 10.14 3.84 10.28 3.68 10.37C3.14 10.65 2.06 11.25 1.91 11.35C1.82 11.41 1.61 11.53 1.43 11.63C0.82 11.97 0.32 12.27 0.3 12.32C0.28 12.35 0.23 12.37 0.16 12.37C0.09 12.37 0.05 12.43 0.03 12.57C0.01 12.67 0.01 12.48 0.02 12.13ZM20.88 12.56C20.88 12.46 20.85 12.37 20.81 12.37C20.77 12.37 20.7 12.33 20.64 12.28C20.59 12.24 20.36 12.09 20.13 11.96C19.47 11.6 19.24 11.46 19.17 11.41C19.14 11.39 18.96 11.28 18.78 11.19C18.6 11.09 18.36 10.95 18.24 10.89C18.12 10.82 17.8 10.65 17.52 10.5C17.24 10.35 16.82 10.11 16.59 9.98C16.36 9.84 16.13 9.73 16.08 9.73C16.03 9.73 16.2 9.6 16.47 9.45C16.73 9.3 17.33 8.96 17.79 8.69C18.25 8.43 18.82 8.1 19.05 7.96C19.28 7.82 19.71 7.58 20 7.43C20.29 7.28 20.6 7.1 20.68 7.03C20.81 6.93 20.85 6.92 20.89 6.98C20.94 7.08 20.98 12.65 20.93 12.71C20.9 12.73 20.88 12.67 20.88 12.56ZM10.01 12.07C9.8 11.94 9.5 11.77 9.35 11.69C9.2 11.61 8.75 11.35 8.33 11.11C7.92 10.87 7.35 10.54 7.07 10.39C6.45 10.05 4.31 8.8 3.05 8.05C2.54 7.74 1.81 7.32 1.44 7.12L0.76 6.74L1.47 6.32C1.86 6.09 2.43 5.75 2.75 5.57C3.06 5.39 3.56 5.1 3.86 4.92C4.16 4.75 4.56 4.52 4.76 4.41C4.96 4.31 5.46 4.03 5.87 3.79C6.28 3.54 7.01 3.12 7.49 2.84C7.97 2.56 8.69 2.14 9.08 1.91C9.48 1.68 9.95 1.4 10.13 1.3L10.46 1.11L10.7 1.24C10.95 1.37 12.2 2.09 13.05 2.59C13.31 2.75 13.76 3.01 14.04 3.17C14.32 3.33 14.9 3.67 15.33 3.92C16.07 4.34 17.53 5.18 18.12 5.51C18.27 5.6 18.74 5.88 19.18 6.14C19.61 6.39 20.01 6.62 20.06 6.64C20.24 6.71 20.17 6.77 19.55 7.11C19.21 7.3 18.81 7.52 18.66 7.61C18.3 7.81 16.16 9.08 15.63 9.4C15.12 9.7 14.3 10.17 13.89 10.39C13.29 10.71 12.86 10.95 12.81 10.99C12.62 11.14 10.53 12.31 10.47 12.31C10.43 12.3 10.23 12.2 10.01 12.07ZM20.94 6.66C20.94 6.57 20.73 6.44 19.26 5.58C18.75 5.28 18.1 4.89 17.82 4.73C17.54 4.56 17.05 4.29 16.74 4.12C16.2 3.82 14.08 2.6 12.51 1.67C11.29 0.95 10.72 0.67 10.49 0.66C10.25 0.66 9.8 0.88 8.63 1.56C8.22 1.8 7.8 2.05 7.7 2.1C7.6 2.16 7.41 2.27 7.28 2.35C7.15 2.42 6.53 2.79 5.9 3.16C5.27 3.53 4.54 3.94 4.28 4.09C4.02 4.23 3.43 4.56 2.99 4.83C2.22 5.28 2.07 5.37 1.59 5.64C1.12 5.91 0.31 6.4 0.29 6.43C0.27 6.45 0.2 6.48 0.14 6.5C0.02 6.53 0.02 6.5 0.04 3.43C0.05 0.71 0.07 0.32 0.15 0.23C0.24 0.13 0.8 0.12 10.38 0.12C17.1 0.12 20.52 0.1 20.52 0.06C20.52-0.05 20.69 0 20.74 0.14C20.83 0.42 21.05 6.62 20.96 6.72C20.95 6.74 20.94 6.71 20.94 6.66Z' },
+  lambda: { viewBox: '0 0 24 24', d: 'M6.23 4.18L9.28 4.18L18.19 19.97L15.14 19.97L11.85 14.19L8.75 19.97L5.76 19.97L10.41 11.5L6.23 4.18ZM0 0L24 0L24 24L0 24L0 0ZM21.88 21.89L21.88 2.11L2.12 2.11L2.12 21.89L21.88 21.89Z' },
+  massed_compute: { viewBox: '0 0 24 17.77', d: 'M0.57 17.72C0.4 17.66 0.22 17.5 0.11 17.3C0.01 17.12-0.04 11.72 0.05 11.26C0.18 10.65 0.9 10.4 1.34 10.81C1.49 10.95 4.99 16.48 5.09 16.74C5.24 17.11 4.97 17.6 4.56 17.72C4.36 17.78 0.77 17.78 0.57 17.72ZM14.38 17.66C14.22 17.57 14.13 17.49 14.05 17.32L13.94 17.1L13.95 12.49L13.97 7.88L14.08 7.52C14.26 6.93 14.49 6.54 16.53 3.34C17.94 1.12 18.53 0.24 18.64 0.16C18.88 0 19.11-0.01 21.38 0.01L23.45 0.02L23.64 0.15C24.04 0.41 24.01-0.38 23.99 8.95C23.98 17.26 23.98 17.27 23.88 17.41C23.82 17.48 23.68 17.6 23.56 17.66L23.35 17.77L18.97 17.77L14.6 17.77L14.38 17.66ZM7.12 16.04C6.76 15.97 6.4 15.77 6.16 15.49C5.79 15.08 0.25 6.31 0.14 5.97C-0.01 5.5 0 1.73 0.15 1.24C0.29 0.8 0.75 0.32 1.2 0.14L1.5 0.02L4.19 0.01C5.97 0 7 0.01 7.23 0.04C7.64 0.11 8.08 0.33 8.31 0.58C8.58 0.88 12.78 7.61 12.88 7.9C13 8.25 12.97 8.8 12.83 9.13C12.61 9.61 8.97 15.28 8.69 15.56C8.29 15.97 7.68 16.16 7.12 16.04Z' },
+  novita: { viewBox: '0 0 24 14.83', d: 'M24 14.83L24 14.83L14.32 14.83L9.17 9.68L9.17 14.83L0 14.83L0 14.83L9.17 5.66L9.17 0L9.17 0L24 14.83Z' },
+  runpod: { viewBox: '0 0 21.92 24', d: 'M19.89 19.48L12.98 23.46C11.73 24.18 10.19 24.18 8.94 23.46L2.02 19.48C0.77 18.76 0 17.42 0 15.98L0 8.02C0 6.58 0.77 5.24 2.02 4.52L8.94 0.54C10.19-0.18 11.73-0.18 12.98 0.54L19.89 4.52C21.15 5.24 21.92 6.58 21.92 8.02L21.92 15.98C21.92 17.42 21.15 18.76 19.89 19.48ZM19.89 15.98L19.89 8.02C19.89 7.3 19.51 6.63 18.88 6.27C18.67 6.15 18.42 6.15 18.21 6.27L12.93 9.31C11.67 10.03 10.13 10.03 8.88 9.31L6.47 7.93C6.07 7.69 5.87 7.58 5.8 7.42C5.74 7.29 5.74 7.14 5.8 7.01C5.87 6.86 6.08 6.75 6.49 6.52L6.74 6.38C6.94 6.27 7.05 6.21 7.15 6.19C7.25 6.17 7.35 6.17 7.44 6.19C7.55 6.21 7.65 6.27 7.86 6.39L9.89 7.56C10.52 7.92 11.29 7.92 11.92 7.56L15.55 5.47C15.87 5.29 16.03 5.19 16.08 5.07C16.13 4.97 16.13 4.85 16.08 4.75C16.03 4.63 15.87 4.53 15.55 4.35L11.97 2.29C11.34 1.93 10.57 1.93 9.95 2.29L3.04 6.27C2.41 6.63 2.02 7.3 2.02 8.02C2.02 8.27 2.16 8.5 2.38 8.63L7.55 11.61C8.8 12.33 9.57 13.66 9.57 15.11L9.57 17.84C9.57 18.3 9.57 18.52 9.48 18.66C9.39 18.77 9.26 18.85 9.12 18.86C8.96 18.88 8.76 18.77 8.36 18.54L8.28 18.49C8.01 18.34 7.88 18.26 7.78 18.16C7.7 18.06 7.63 17.95 7.59 17.83C7.55 17.69 7.55 17.54 7.55 17.23L7.55 15.11C7.55 14.39 7.16 13.72 6.54 13.36L3 11.32C2.68 11.13 2.52 11.04 2.39 11.06C2.27 11.07 2.17 11.13 2.1 11.22C2.02 11.33 2.02 11.51 2.02 11.88L2.02 15.98C2.02 16.7 2.41 17.37 3.04 17.73L9.95 21.71C10.57 22.07 11.34 22.07 11.97 21.71C12.16 21.6 12.27 21.41 12.27 21.19L12.27 15.09C12.27 13.64 13.04 12.31 14.29 11.59L16.76 10.17C17.15 9.94 17.35 9.83 17.52 9.84C17.66 9.86 17.79 9.93 17.87 10.05C17.97 10.18 17.97 10.41 17.97 10.87L17.97 10.96C17.97 11.27 17.97 11.42 17.93 11.56C17.89 11.68 17.82 11.79 17.74 11.89C17.64 11.99 17.51 12.07 17.24 12.22L15.31 13.34C14.68 13.7 14.29 14.37 14.29 15.09L14.29 19.25C14.29 19.62 14.29 19.8 14.37 19.91C14.44 20 14.54 20.06 14.66 20.07C14.79 20.09 14.95 20 15.27 19.81L18.88 17.73C19.51 17.37 19.89 16.7 19.89 15.98Z' },
+  salad: { viewBox: '0 0 20.64 24', d: 'M15.48 9C15.48 9 15.48 3 15.48 3C15.48 3 20.64 6 20.64 6C20.64 6 15.48 9 15.48 9ZM5.16 15C5.16 15 10.32 18 10.32 18C10.32 18 5.16 21 5.16 21C5.16 21 5.16 15 5.16 15ZM10.32 12C10.32 12 10.32 18 10.32 18C10.32 18 5.16 15 5.16 15C5.16 15 10.32 12 10.32 12ZM5.16 21C5.16 21 10.32 18 10.32 18C10.32 18 10.32 24 10.32 24C10.32 24 10.32 24 10.32 24C10.32 24 5.16 21 5.16 21ZM0 18C0 18 5.16 15 5.16 15C5.16 15 5.16 21 5.16 21C5.16 21 0 18 0 18C0 18 0 18 0 18ZM15.48 15C15.48 15 20.64 12 20.64 12C20.64 12 20.64 18 20.64 18C20.64 18 15.48 15 15.48 15ZM10.32 6C10.32 6 15.48 9 15.48 9C15.48 9 10.32 12 10.32 12C10.32 12 10.32 6 10.32 6ZM0 12C0 12 5.16 9 5.16 9C5.16 9 5.16 15 5.16 15C5.16 15 0 12 0 12C0 12 0 12 0 12ZM10.32 24C10.32 24 10.32 18 10.32 18C10.32 18 15.48 21 15.48 21C15.48 21 10.32 24 10.32 24C10.32 24 10.32 24 10.32 24ZM15.48 21C15.48 21 15.48 15 15.48 15C15.48 15 20.64 18 20.64 18C20.64 18 15.48 21 15.48 21ZM10.32 0C10.32 0 10.32 6 10.32 6C10.32 6 5.16 3 5.16 3C5.16 3 10.32 0 10.32 0ZM15.48 9C15.48 9 15.48 15 15.48 15C15.48 15 10.32 12 10.32 12C10.32 12 15.48 9 15.48 9ZM15.48 15C15.48 15 15.48 21 15.48 21C15.48 21 10.32 18 10.32 18C10.32 18 15.48 15 15.48 15Z' },
+  scaleway: { viewBox: '0 0 20.29 24', d: 'M14.75 11.11L14.75 16.83C14.74 17.11 14.66 17.38 14.53 17.62C14.4 17.86 14.21 18.07 13.98 18.23C13.75 18.38 13.49 18.48 13.21 18.52L9.21 18.52C8.99 18.5 8.79 18.44 8.6 18.33C8.41 18.22 8.25 18.07 8.13 17.9C8.01 17.72 7.93 17.51 7.9 17.3C7.9 17.24 7.9 17.18 7.9 17.12C7.9 16.88 7.97 16.65 8.09 16.44C8.21 16.23 8.38 16.06 8.59 15.94C8.8 15.82 9.03 15.76 9.27 15.76L11.01 15.76C11.19 15.76 11.36 15.71 11.51 15.63C11.66 15.54 11.79 15.41 11.88 15.26C11.96 15.11 12.01 14.94 12.01 14.76L12.01 11.14C12.01 10.92 12.06 10.7 12.16 10.5C12.26 10.3 12.41 10.13 12.58 10C12.76 9.87 12.97 9.78 13.19 9.75L13.36 9.75C13.54 9.75 13.72 9.78 13.89 9.85C14.06 9.91 14.21 10.01 14.34 10.14C14.47 10.27 14.57 10.42 14.64 10.58C14.71 10.75 14.75 10.93 14.75 11.11ZM8.29 12.85L8.29 9.26C8.29 9.08 8.34 8.91 8.42 8.76C8.51 8.61 8.64 8.48 8.79 8.39C8.94 8.31 9.11 8.26 9.29 8.26L11.14 8.26C11.38 8.26 11.62 8.2 11.83 8.08C12.03 7.96 12.21 7.78 12.33 7.57C12.45 7.37 12.51 7.13 12.51 6.89C12.51 6.83 12.51 6.78 12.51 6.72C12.47 6.5 12.38 6.29 12.25 6.11C12.12 5.93 11.94 5.78 11.74 5.68C11.54 5.58 11.32 5.52 11.1 5.52L7.14 5.52C6.87 5.55 6.6 5.65 6.37 5.8C6.14 5.96 5.95 6.16 5.81 6.4C5.66 6.64 5.58 6.9 5.56 7.18L5.56 12.88C5.56 13.12 5.62 13.36 5.74 13.56C5.86 13.77 6.04 13.95 6.25 14.07C6.45 14.19 6.69 14.25 6.93 14.25L7.14 14.25C7.36 14.21 7.56 14.12 7.74 13.99C7.91 13.86 8.05 13.68 8.15 13.49C8.25 13.29 8.29 13.07 8.29 12.85L8.29 12.85ZM20.29 8.56L20.29 20C20.21 20.69 19.97 21.36 19.59 21.94C19.22 22.53 18.71 23.02 18.11 23.38C17.51 23.73 16.84 23.95 16.14 24L8.56 24C7.06 24 5.58 23.6 4.28 22.85C2.98 22.1 1.9 21.01 1.15 19.71C0.4 18.41 0 16.93 0 15.43L0 4.54C0 3.94 0.12 3.35 0.35 2.8C0.57 2.25 0.91 1.75 1.33 1.33C1.75 0.91 2.25 0.57 2.8 0.35C3.35 0.12 3.94 0 4.54 0L11.72 0C13.22 0 14.7 0.4 16 1.15C17.3 1.9 18.38 2.98 19.13 4.28C19.88 5.58 20.28 7.06 20.28 8.56L20.29 8.56ZM17.55 8.56C17.55 7.54 17.28 6.54 16.77 5.65C16.26 4.77 15.52 4.03 14.64 3.52C13.75 3.01 12.75 2.74 11.73 2.74L4.54 2.74C4.3 2.74 4.07 2.78 3.85 2.87C3.63 2.96 3.43 3.1 3.26 3.26C3.1 3.43 2.96 3.63 2.87 3.85C2.78 4.07 2.74 4.3 2.74 4.54L2.74 15.43C2.75 16.45 3.02 17.45 3.53 18.33C4.04 19.21 4.78 19.94 5.66 20.45C6.54 20.96 7.54 21.23 8.56 21.23L16 21.23C16.25 21.2 16.5 21.11 16.71 20.98C16.93 20.84 17.12 20.67 17.26 20.45C17.4 20.24 17.5 20 17.54 19.75L17.55 8.56Z' },
+  tensordock: { viewBox: '0 0 22.09 24', d: 'M0.32 0.02C0.36 0.01 5.21 0 11.1 0C21.65 0.01 21.81 0.01 21.9 0.07C21.94 0.1 22.01 0.18 22.03 0.24C22.09 0.35 22.09 0.53 22.08 2.98C22.07 4.43 22.06 5.67 22.05 5.75C22.03 5.82 21.99 5.91 21.96 5.95C21.92 5.99 21.6 6.17 21.25 6.34C20.9 6.52 19.83 7.06 18.86 7.55L17.1 8.44L16.87 8.44C16.7 8.44 16.61 8.42 16.49 8.36C16.2 8.21 16.21 8.27 16.21 6.99L16.2 5.88L14.93 5.88L13.66 5.88L13.66 12.04C13.66 16.57 13.67 18.2 13.69 18.2C13.71 18.21 14.13 18.21 14.61 18.21C15.28 18.21 15.5 18.22 15.57 18.25C15.75 18.35 15.87 18.8 15.79 19.09C15.77 19.16 15.66 19.42 15.55 19.66C15.44 19.9 15.32 20.17 15.28 20.25C15.07 20.71 14.64 21.65 14.5 21.95C14.41 22.15 14.28 22.43 14.22 22.57C14.15 22.71 14.06 22.9 14.02 22.99C13.94 23.18 13.8 23.49 13.7 23.68C13.62 23.85 13.48 23.98 13.38 23.99C13.04 24.01 8.12 24 8.06 23.98C8.01 23.96 7.93 23.9 7.88 23.85L7.79 23.75L7.78 14.88C7.78 10 7.77 5.98 7.77 5.94C7.77 5.88 7.75 5.88 4.04 5.88C-0.08 5.88 0.19 5.89 0.06 5.67C0 5.57 0 5.43 0 2.95C0 1.01 0.01 0.31 0.04 0.24C0.08 0.14 0.19 0.05 0.32 0.02Z' },
+  vastai: { viewBox: '0 0 24 20.45', d: 'M20.09 0.02L24 1.93L15.54 19.23C15.28 19.75 14.84 20.14 14.29 20.33C14.06 20.41 13.82 20.45 13.58 20.45C13.26 20.45 12.93 20.38 12.63 20.23C12.62 20.23 12.62 20.23 12.62 20.23L13.19 19C13.2 19 13.21 19.01 13.22 19.01C13.42 19.11 13.64 19.12 13.85 19.05C14.06 18.98 14.22 18.83 14.32 18.64L22.19 2.55L20.71 1.83L12.84 17.91C12.82 17.96 12.24 19.15 12.02 19.61C11.94 19.78 11.82 19.92 11.69 20.01C11.59 20.09 11.48 20.15 11.37 20.21C10.85 20.46 10.25 20.5 9.71 20.31C9.16 20.12 8.72 19.73 8.46 19.21L0 1.91L3.91 0L11.58 15.68L10.84 17.26L3.29 1.81L1.81 2.53L9.68 18.62C9.77 18.82 9.94 18.97 10.15 19.04C10.36 19.11 10.58 19.09 10.78 19C10.97 18.9 11.12 18.74 11.19 18.53L14.6 11.25L20.09 0.02Z' },
+  verda: { viewBox: '0 0 24 19.79', d: 'M22.74 6.86L22.74 6.86C22.26 6.86 21.86 7.25 21.86 7.74C21.86 8.23 22.25 8.62 22.74 8.62C23.43 8.62 24 9.19 24 9.9C24 10.6 23.44 11.17 22.74 11.17C22.26 11.17 21.86 11.57 21.86 12.05C21.86 12.54 22.25 12.94 22.74 12.94C23.43 12.94 24 13.51 24 14.21C24 14.91 23.44 15.48 22.74 15.48C22.26 15.48 21.86 15.88 21.86 16.37C21.86 16.85 22.25 17.25 22.74 17.25C23.43 17.25 24 17.82 24 18.52C24 19.23 23.43 19.79 22.74 19.79C22.05 19.79 21.48 19.22 21.48 18.52C21.48 18.03 21.09 17.64 20.6 17.64C19.91 17.64 19.34 17.07 19.34 16.37C19.34 15.88 18.95 15.48 18.46 15.48C17.77 15.48 17.2 14.91 17.2 14.21C17.2 13.72 16.81 13.32 16.33 13.32C15.63 13.32 15.07 12.75 15.07 12.05C15.07 11.57 14.68 11.17 14.19 11.17C13.49 11.17 12.93 10.59 12.93 9.9C12.93 9.2 13.49 8.62 14.19 8.62C14.67 8.62 15.07 8.23 15.07 7.74C15.07 7.04 15.63 6.47 16.33 6.47C16.81 6.47 17.2 6.07 17.2 5.58C17.2 4.88 17.77 4.31 18.46 4.31C18.95 4.31 19.34 3.92 19.34 3.43C19.34 2.72 19.91 2.16 20.6 2.16C21.09 2.16 21.48 1.76 21.48 1.27C21.48 0.57 22.05 0 22.74 0C23.43 0 24 0.57 24 1.27C24 1.98 23.44 2.54 22.74 2.54C22.26 2.54 21.86 2.94 21.86 3.43C21.86 3.92 22.25 4.31 22.74 4.31C23.43 4.31 24 4.88 24 5.58C24 6.29 23.44 6.86 22.74 6.86ZM18.46 6.63C17.85 6.63 17.35 7.13 17.35 7.74C17.35 8.35 17.85 8.85 18.46 8.85C19.07 8.85 19.57 8.35 19.57 7.74C19.57 7.13 19.07 6.63 18.46 6.63ZM16.31 11C16.92 11 17.42 10.5 17.42 9.89C17.42 9.29 16.92 8.79 16.31 8.79C15.7 8.79 15.2 9.29 15.2 9.89C15.2 10.5 15.7 11 16.31 11ZM18.46 13.15C19.07 13.15 19.57 12.65 19.57 12.04C19.57 11.44 19.07 10.94 18.46 10.94C17.85 10.94 17.35 11.44 17.35 12.04C17.35 12.65 17.85 13.15 18.46 13.15ZM20.62 15.31C21.23 15.31 21.72 14.81 21.72 14.2C21.72 13.59 21.23 13.09 20.62 13.09C20.01 13.09 19.51 13.59 19.51 14.2C19.51 14.81 20.01 15.31 20.62 15.31ZM20.62 11C21.23 11 21.72 10.5 21.72 9.89C21.72 9.29 21.23 8.79 20.62 8.79C20.01 8.79 19.51 9.29 19.51 9.89C19.51 10.5 20.01 11 20.62 11ZM20.62 6.7C21.23 6.7 21.72 6.2 21.72 5.59C21.72 4.98 21.23 4.49 20.62 4.49C20.01 4.49 19.51 4.98 19.51 5.59C19.51 6.2 20.01 6.7 20.62 6.7ZM0.59 0.11L11.14 9.59C11.32 9.74 11.32 10.02 11.14 10.18L0.59 19.67C0.36 19.88 0 19.72 0 19.41L0 17.28C0 17.15 0.06 17.03 0.17 16.96L9.33 10.95C9.4 10.89 9.34 10.78 9.25 10.81L0.54 14C0.28 14.1 0.01 13.91 0.01 13.63L0.01 11.89C0.01 11.7 0.14 11.53 0.33 11.5L9.27 10.01C9.41 9.99 9.41 9.8 9.27 9.78L0.33 8.28C0.15 8.25 0.01 8.09 0.01 7.89L0.01 6.15C0.01 5.87 0.28 5.69 0.54 5.78L9.25 8.97C9.33 9 9.4 8.88 9.32 8.83L0.17 2.82C0.06 2.75 0 2.63 0 2.5L0 0.37C0 0.06 0.36-0.1 0.59 0.11Z' },
+  vultr: { viewBox: '0 0 24 20.8', d: 'M8.36 0.57L16.89 14.08C16.95 14.18 17 14.28 17.03 14.39C17.06 14.5 17.07 14.61 17.07 14.73C17.07 14.84 17.06 14.95 17.03 15.06C17 15.17 16.95 15.27 16.89 15.37L13.82 20.24C13.71 20.41 13.56 20.55 13.38 20.65C13.2 20.75 13 20.8 12.8 20.8C12.6 20.8 12.4 20.75 12.22 20.65C12.04 20.55 11.89 20.41 11.78 20.24L0.18 1.84C0.12 1.74 0.08 1.64 0.05 1.53C0.02 1.42 0 1.31 0 1.2C0 0.99 0.06 0.78 0.16 0.6C0.27 0.42 0.42 0.27 0.6 0.16C0.78 0.06 0.99 0 1.2 0L7.35 0C7.55 0 7.75 0.05 7.93 0.15C8.11 0.25 8.25 0.4 8.36 0.57ZM18.71 9.25L14.04 1.84C13.98 1.75 13.93 1.64 13.9 1.54C13.87 1.43 13.85 1.31 13.85 1.2C13.85 1.04 13.88 0.89 13.94 0.74C14 0.6 14.09 0.46 14.2 0.35C14.32 0.24 14.45 0.15 14.59 0.09C14.74 0.03 14.9 0 15.05 0L21.2 0C21.4 0 21.6 0.06 21.78 0.16C21.96 0.26 22.11 0.4 22.22 0.57L23.82 3.1C23.88 3.19 23.92 3.3 23.95 3.41C23.98 3.51 24 3.63 24 3.74C24 3.85 23.98 3.96 23.95 4.07C23.92 4.18 23.88 4.28 23.82 4.38L21.8 7.58L20.74 9.25C20.64 9.42 20.48 9.56 20.31 9.66C20.13 9.76 19.93 9.81 19.73 9.81C19.52 9.81 19.32 9.76 19.15 9.66C18.97 9.56 18.82 9.42 18.71 9.25Z' },
+}
+function logo({ kind, name }, k = '') {
+  const mark = LOGOS[kind]
+  if (!mark) return html`<span class="pv ${k}" title="${name}"><i class="dot"></i></span>`
+  const [, , w, h] = mark.viewBox.split(' ').map(Number)
+  const width = Math.min(20, 15 * w / h)
+  return html`<span class="pv ${k}" title="${name}"><svg width="${width.toFixed(1)}" height="${(width * h / w).toFixed(1)}" viewBox="${mark.viewBox}" aria-hidden="true"><path fill="currentColor" d="${mark.d}"/></svg></span>`
+}
+
+/* ---------- chips: a node or a rank as a hexagon, a button when it leads somewhere ---------- */
+const H = Math.sqrt(3) / 2
+const HEX = [[1, 0], [0.5, H], [-0.5, H], [-1, 0], [-0.5, -H], [0.5, -H]].map(([x, y]) => `${(5.6 * x).toFixed(2)},${(5.6 * y).toFixed(2)}`).join(' ')
+function chip({ color, tip, act, ref, node }) {
+  const hex = html`<svg viewBox="-6 -5.5 12 11" role="img"><title>${tip}</title><polygon points="${HEX}" fill="${color}"/></svg>`
+  return act ? html`<button class="chip" data-act="${act}" data-ref="${ref}" data-node="${node}" aria-label="${tip}">${hex}</button>` : html`<span class="chip">${hex}</span>`
+}
+const chips = (list) => html`<span class="chips">${list.map((c) => chip(c))}</span>`
+
+/* ---------- metrics: a line through the nodes' mean, a band from the lowest to the highest ---------- */
+const METRICS = {
+  gpu_util: { label: 'GPU', unit: '%', max: 100 },
+  cpu: { label: 'CPU', unit: '%', max: 100 },
+  disk_used_pct: { label: 'disk', unit: '%', max: 100 },
+  gpu_temp_c: { label: 'GPU temperature', unit: '°C', max: 100 },
+  gpu_power_w: { label: 'power', unit: 'W' },
+  gpu_mem_mb: { label: 'GPU memory', unit: 'GB', per: 1024, total: 'gpu_mem_total_mb' },
+  gpu_mem_total_mb: { label: 'GPU memory total', unit: 'GB', per: 1024 },
+  mem_used_mb: { label: 'memory', unit: 'GB', per: 1024, total: 'mem_total_mb' },
+  mem_total_mb: { label: 'memory total', unit: 'GB', per: 1024 },
+  net_rx_kbps: { label: 'network in', unit: 'kbps' },
+  net_tx_kbps: { label: 'network out', unit: 'kbps' },
+}
+const metric = (name) => ({ label: name, unit: '', per: 1, ...METRICS[name] })
+function number(def, v) {
+  if (def.text) return String(def.text(v)[0])
+  if (def.unit === 'GB') return v.toFixed(1)
+  if (def.unit === 'kbps' && v >= 1000) return (v / 1000).toFixed(1)
+  return Math.abs(v) >= 100 || def.unit === '%' || def.unit === 'W' || def.unit === '°C' || def.unit === 'kbps' ? String(Math.round(v)) : String(Number(v.toPrecision(3)))
+}
+const unitOf = (def, v) => def.text ? def.text(v)[1] : def.unit === 'kbps' && v >= 1000 ? 'Mbps' : def.unit
+const reading = (def, v, cap) => cap ? small(number(def, v), `/ ${number(def, cap)} ${def.unit}`) : small(number(def, v), unitOf(def, v))
+
+/* The series of `name` across nodes, as one chart over [t0, t1]; null when no node reported it. */
+function chartOf(series, name, t0, t1) {
+  const def = metric(name)
+  const steps = new Map()
+  for (const s of series) if (s.name === name) s.at.forEach((at, i) => { if (s.values[i] != null) (steps.get(at) ?? steps.set(at, []).get(at)).push(s.values[i] / def.per) })
+  if (!steps.size) return null
+  const at = [...steps.keys()].sort((a, b) => a - b)
+  const totals = def.total ? series.filter((s) => s.name === def.total).flatMap((s) => s.values) : []
+  const cap = totals.length ? Math.max(...totals) / def.per : null
+  const band = at.map((t) => [Math.min(...steps.get(t)), Math.max(...steps.get(t))])
+  return {
+    def, at, band, line: at.map((t) => mean(steps.get(t))), t0, t1, cap,
+    nodes: new Set(series.filter((s) => s.name === name).map((s) => s.node)).size,
+    lo: 0, hi: def.max ?? cap ?? Math.max(...band.map(([, top]) => top)) * 1.15,
+  }
+}
+
+let PLOTS = []
+/* `bare` is stretched to the box it is put in, with no frame and no end point: a circle would stretch too. */
+function plot(chart, { w = 280, h = 56, bare = false } = {}) {
+  const id = PLOTS.push({ chart, w, h }) - 1
+  const X = (t) => 1 + ((t - chart.t0) / (chart.t1 - chart.t0 || 1)) * (w - 2)
+  const Y = (v) => h - 1.5 - Math.min(1, Math.max(0, (v - chart.lo) / (chart.hi - chart.lo || 1))) * (h - 4)
+  const path = (points) => 'M' + points.map(([t, v]) => `${X(t).toFixed(1)},${Y(v).toFixed(1)}`).join(' L')
+  const area = `${path(chart.band.map(([, top], i) => [chart.at[i], top]))} ${chart.band.map(([low], i) => [chart.at[i], low]).reverse().map(([t, v]) => `L${X(t).toFixed(1)},${Y(v).toFixed(1)}`).join(' ')} Z`
+  const last = chart.at.length - 1
+  return html`<svg viewBox="0 0 ${w} ${h}" data-plot="${id}" aria-hidden="true" ${bare ? html`preserveAspectRatio="none"` : ''}>
+    ${bare ? '' : html`<line x1="0" x2="${w}" y1="0.5" y2="0.5" stroke="var(--line)"/>
+    <line x1="0" x2="${w}" y1="${h - 0.5}" y2="${h - 0.5}" stroke="var(--line-2)"/>`}
+    <path d="${area}" fill="var(--accent)" fill-opacity=".15"/>
+    <path d="${path(chart.line.map((v, i) => [chart.at[i], v]))}" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+    <line class="xh" x1="0" x2="0" y1="0" y2="${h}" stroke="var(--ink)" stroke-opacity=".55" vector-effect="non-scaling-stroke" visibility="hidden"/>
+    ${bare ? '' : html`<circle class="pt" cx="${X(chart.at[last]).toFixed(1)}" cy="${Y(chart.line[last]).toFixed(1)}" r="2.6" fill="var(--accent)"/>`}
+  </svg>`
+}
+const ago = (chart, i) => i === chart.at.length - 1 && chart.t1 - chart.at[i] < 2 * 60_000 ? 'now' : `−${span(chart.t1 - chart.at[i])}`
+function spread(chart) {
+  const [low, top] = chart.band.at(-1).map((v) => number(chart.def, v))
+  return low === top ? '' : `${low}–${top}`
+}
+/* A chart nothing was measured for keeps the room its plot takes, so the plot arriving moves nothing. */
+function chartBox(name, chart, minutes) {
+  const axis = html`<div class="axis"><span>−${span(minutes * 60_000)}</span><span>now</span></div>`
+  if (!chart) return html`<div class="chart"><div class="l">${metric(name).label}</div><div class="val"><span class="num faint">—</span></div><div class="plot"><svg viewBox="0 0 280 56" aria-hidden="true"><line x1="0" x2="280" y1="55.5" y2="55.5" stroke="var(--line-2)"/></svg></div>${axis}</div>`
+  return html`<div class="chart"><div class="l">${chart.def.label}</div>
+    <div class="val"><span class="num">${reading(chart.def, chart.line.at(-1), chart.cap)}</span><span class="r">${spread(chart)}</span></div>
+    <div class="plot">${plot(chart)}</div>${axis}</div>`
+}
+
+/* The pointer over a plot holds that moment, in the plot's own number and beside it. */
+function hover(root) {
+  for (const svg of root.querySelectorAll('svg[data-plot]')) {
+    const { chart, w, h } = PLOTS[+svg.dataset.plot]
+    const X = (t) => 1 + ((t - chart.t0) / (chart.t1 - chart.t0 || 1)) * (w - 2)
+    const Y = (v) => h - 1.5 - Math.min(1, Math.max(0, (v - chart.lo) / (chart.hi - chart.lo || 1))) * (h - 4)
+    const box = svg.closest('.chart, .mb'), num = box?.querySelector('.num'), aside = box?.querySelector('.r')
+    const xh = svg.querySelector('.xh'), pt = svg.querySelector('.pt')
+    const kept = { num: num?.innerHTML, aside: aside?.textContent }
+    const last = chart.at.length - 1
+    svg.addEventListener('pointermove', (event) => {
+      const rect = svg.getBoundingClientRect()
+      const t = chart.t0 + Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * (chart.t1 - chart.t0)
+      const i = chart.at.reduce((best, at, j) => Math.abs(at - t) < Math.abs(chart.at[best] - t) ? j : best, 0)
+      xh.setAttribute('x1', X(chart.at[i])); xh.setAttribute('x2', X(chart.at[i])); xh.setAttribute('visibility', 'visible')
+      pt?.setAttribute('cx', X(chart.at[i])); pt?.setAttribute('cy', Y(chart.line[i]))
+      if (num) num.innerHTML = fill(reading(chart.def, chart.line[i], chart.cap))
+      if (aside) aside.textContent = ago(chart, i)
+    })
+    svg.addEventListener('pointerleave', () => {
+      xh.setAttribute('visibility', 'hidden')
+      pt?.setAttribute('cx', X(chart.at[last])); pt?.setAttribute('cy', Y(chart.line[last]))
+      if (num) num.innerHTML = kept.num
+      if (aside) aside.textContent = kept.aside
+    })
+  }
+}
+
+function wire() {
+  hover(main)
+  strips.disconnect()
+  for (const strip of main.querySelectorAll('.pages[data-ref]')) {
+    settle(strip)
+    strips.observe(strip)
+    strip.addEventListener('scroll', () => showTab(strip), { passive: true })
+    /* A strip drawn over while it scrolled still says it ended, and has no width to count a page by. */
+    strip.addEventListener('scrollend', () => { if (strip.clientWidth) current().act?.('page', { ref: strip.dataset.ref, of: strip.dataset.of, page: Math.round(strip.scrollLeft / strip.clientWidth), scrolled: true }) })
+  }
+}
+
+const WINDOWS = [[15, '15m'], [60, '1h'], [360, '6h']]
+const windowPick = (minutes) => html`<div class="pick">${WINDOWS.map(([m, label]) => html`<button data-act="window" data-minutes="${m}" aria-pressed="${m === minutes}">${label}</button>`)}</div>`
+const history = (compute, name, minutes) => call('read_metric_history', { compute, name, minutes, step_seconds: Math.max(5, minutes) })
+/* read_log answers newest first; a log reads oldest first. */
+const logLines = (entries, rankOf) => [...entries].reverse().map((entry) => html`<div class="logline"><span>${clock(entry.at)}</span><span>${rankOf(entry.node) ?? ''}</span><div>${entry.content}</div></div>`)
+
+/* ---------- get_compute, and a compute a click opens, with the node `mark` marked ---------- */
+/* The card reserves a place for every node the compute may have, and keeps the places and the last nodes it had: nothing a refresh brings moves the chat. */
+function computeView(c, mark = null) {
+  return {
+    c, mark, reveal: Boolean(mark), latest: new Map(), seats: 0, seated: [], charts: null, chartsAt: 0, minutes: 60, log: [], period: 5000, first: 0,
+    gpu() { return Boolean(this.c.offer?.accelerator ?? this.c.specs?.[0]?.accelerator) },
+    key() { return this.gpu() ? 'gpu_util' : 'cpu' },
+    names() { return this.gpu() ? ['gpu_util', 'gpu_mem_mb', 'gpu_power_w', 'cpu'] : ['cpu', 'mem_used_mb', 'disk_used_pct', 'net_rx_kbps'] },
+    async refresh() {
+      const id = this.c.id
+      const reads = []
+      if (this.c.state !== 'deleted') reads.push(call('get_compute', { ref: id }).then((c) => { this.c = c }))
+      if (whole()) {
+        if (this.c.ready) reads.push(call('read_metrics', { compute: id }).then((nodes) => { this.latest = new Map(nodes.map((n) => [n.node, n.values])) }))
+        else this.latest = new Map()
+        if (now() - this.chartsAt > 30_000) reads.push(this.chart())
+        reads.push(call('read_log', { compute: id, types: ['node.console'], limit: 12 }).then((page) => { this.log = page.items }))
+      } else if (this.c.ready || this.c.ended) reads.push(measure(this.c, { ...this.wants(), discover: Boolean(this.c.ready) }))
+      await Promise.all(reads)
+      return this.c.state !== 'deleted'
+    },
+    async chart() {
+      const totals = this.gpu() ? ['gpu_mem_total_mb'] : ['mem_total_mb']
+      this.charts = await history(this.c.id, [...this.names(), ...totals], this.minutes)
+      this.chartsAt = now()
+    },
+    /* What the card measures: the last hour of the page it shows, and what its nodes show of themselves. */
+    wants() { return { minutes: 60, also: this.seats < 2 ? [] : this.gpu() ? ['gpu_util', 'gpu_mem_mb', 'gpu_mem_total_mb', 'gpu_power_w', 'gpu_temp_c'] : ['cpu', 'mem_used_mb', 'mem_total_mb', 'disk_used_pct'] } },
+    async act(act, data) {
+      if (act === 'mark') { this.mark = data.node; this.reveal = true; draw(); return }
+      if (act === 'page') { try { await turn(this.c, data, this.wants(), dial) } catch (error) { this.trouble = error.message; draw() } return }
+      if (act !== 'window') return
+      this.minutes = +data.minutes
+      draw()
+      try { await this.chart(); this.trouble = null } catch (error) { this.trouble = error.message }
+      draw()
+    },
+    nodes() { return [...(this.c.nodes ?? [])].sort((a, b) => a.rank - b.rank) },
+    cells() {
+      const nodes = this.nodes()
+      const gone = this.c.state === 'deleted'
+      if (!nodes.length) return Array.from({ length: this.c.size.initial }, () => ({ color: FILL[gone ? 'off' : 'req'], tip: gone ? 'deleted' : 'requested' }))
+      const key = this.key()
+      return nodes.map((node) => {
+        const load = this.latest.get(node.id)?.[key]
+        const facts = [`rank ${node.rank}`, node.state, load != null && `${metric(key).label} ${Math.round(load)}%`, node.ssh?.host, node.progress?.step].filter(Boolean)
+        return { node: node.id, color: tone(node.state, load), tip: facts.join(' · ') }
+      })
+    },
+    problems() {
+      const c = this.c
+      return [
+        this.trouble && [this.trouble, 'bad'],
+        c.error && [said(c.error), 'bad'],
+        ...this.nodes().filter((node) => node.last_error).map((node) => [`rank ${node.rank} · ${said(node.last_error)}`, 'bad']),
+        c.placement && [c.placement.reason, 'req'],
+      ].filter(Boolean)
+    },
+    draw() { return whole() ? this.full() : this.card() },
+    card() {
+      const c = this.c
+      const gone = c.state === 'deleted'
+      const problems = this.problems()
+      if (!gone) {
+        this.seated = this.nodes()
+        this.seats = Math.max(this.seats, c.size.initial, c.size.max ?? 0, this.seated.length)
+      }
+      return html`<div class="row">${logo(provider(c), `k-${kind(c.state)}`)}<span class="name">${c.name ?? c.id}</span><span class="st k-${kind(c.state)}">${c.state}${ready(c)}</span><span class="sp"></span>${openButton(`/computes/${c.id}`)}${host.modes.includes('fullscreen') ? iconButton('expand', 'expand', 'Full screen') : ''}</div>
+      ${info(c, problems.length && flag(...problems[0], problems.map(([text]) => text).join('\n')), c.ttl && !gone ? html`<span class="cost">ttl <b>${span(c.ttl * 1000)}</b></span>` : '')}
+      <div class="zone big">${zone(c, dial, (meter) => html`<span class="win">last ${span(Math.round((reach(meter)[1] - reach(meter)[0]) / 60_000) * 60_000)}</span>`)}</div>
+      ${this.seats > 1 ? html`<div class="racks">${this.racks(gone)}</div>` : ''}`
+    },
+    /* Six nodes to a page, as many as the card has room for; the pages turn as the metrics' do. */
+    racks(gone) {
+      const c = this.c, meter = meterOf(c.id)
+      const cells = this.seated.map((node) => nodeCell(c, gone ? { ...node, state: 'deleted' } : node, meter, this.gpu()))
+      const free = Array.from({ length: Math.max(0, Math.min(6, this.seats) - cells.length) }, () => html`<span class="nd free"></span>`)
+      if (this.seats <= 6) return html`<div class="rack ${this.seats === 2 || this.seats === 4 ? 'two' : ''}">${cells}${free}</div>`
+      const pages = Array.from({ length: Math.ceil(cells.length / 6) || 1 }, (_, i) => {
+        const on = this.seated.slice(6 * i, 6 * i + 6)
+        return [on.length > 1 ? `${on[0].rank}–${on.at(-1).rank}` : on.map((node) => node.rank).join(''), [...cells.slice(6 * i, 6 * i + 6), ...(i ? [] : free)]]
+      })
+      return html`<div class="tabs"><span class="win">nodes</span>${pages.map(([tab], i) => html`<button class="${i === Math.min(meter.nodes, pages.length - 1) ? 'on' : ''}" data-act="page" data-ref="${c.id}" data-of="nodes" data-page="${i}">${tab}</button>`)}</div>
+        <div class="pages" data-ref="${c.id}" data-of="nodes">${pages.map(([tab, cells]) => html`<div class="page rack" data-tab="${tab}">${cells}</div>`)}</div>`
+    },
+    full() {
+      const c = this.c
+      const nodes = this.nodes()
+      const cells = this.cells()
+      const counts = tally(nodes.map((node) => kind(node.state)))
+      const tasks = c.tasks ?? {}
+      const gpu = this.gpu()
+      const [useKey, memKey, capKey] = gpu ? ['gpu_util', 'gpu_mem_mb', 'gpu_mem_total_mb'] : ['cpu', 'mem_used_mb', 'mem_total_mb']
+      const t1 = now()
+      const charts = this.charts ? this.names().map((name) => [name, chartOf(this.charts.series, name, t1 - this.minutes * 60_000, t1)]) : []
+      const rankOf = (id) => nodes.find((node) => node.id === id)?.rank
+      const perGpu = gpu && c.offer?.price != null ? fig(usd(c.offer.price / c.offer.accelerator_count), 'per GPU·h') : ''
+      return html`<div class="row">${stack.length > 1 ? iconButton('back', 'back', 'Back') : ''}${logo(provider(c), `k-${kind(c.state)}`)}<span class="title">${c.name ?? c.id}</span>${stateTag(c.state)}<span class="sp"></span>${openButton(`/computes/${c.id}`)}</div>
+      <div class="facts"><span>${[machine(c), account(provider(c))].filter(Boolean).join(' · ')}</span>${age(c)}${c.ttl ? html`<span>ttl <b>${span(c.ttl * 1000)}</b></span>` : ''}<span class="mono">${c.id}</span></div>
+      ${this.problems().map(([text, k]) => html`<div class="err k-${k}">${text}</div>`)}
+      <div class="ov">
+        ${chips(cells.map((cell) => ({ ...cell, act: cell.node && 'mark' })))}
+        <div class="groups">
+          <div class="group"><div class="lbl">cost</div>${fig(small(usd(c.rate), '/h'), 'per hour')}${fig(spent(c.cost), 'spent')}${perGpu}</div>
+          <div class="group"><div class="lbl">nodes</div>${fig(counts.get('ok') ?? 0, 'ready')}${fig(counts.get('boot') ?? 0, 'starting')}${fig(counts.get('bad') ?? 0, 'failed')}</div>
+          <div class="group"><div class="lbl">tasks</div>${fig(tasks.running ?? 0, 'running')}${fig(tasks.queued ?? 0, 'queued')}${fig(tasks.succeeded ?? 0, 'succeeded')}</div>
+        </div>
+      </div>
+      ${nodes.length ? html`<div class="sec">nodes</div>
+      <table class="nodes">
+        <thead><tr><th>rank</th><th>state</th><th class="hide-n">address</th><th class="right">${metric(useKey).label}</th><th class="right">${metric(memKey).label}</th></tr></thead>
+        <tbody>${nodes.map((node, i) => {
+          const values = this.latest.get(node.id) ?? {}
+          const use = values[useKey], mem = values[memKey], cap = values[capKey]
+          return html`<tr class="${node.id === this.mark ? 'mark' : ''}">
+            <td><span class="rank">${chip(cells[i])}<b>${node.rank}</b></span></td>
+            <td>${stateTag(node.state)}${node.progress ? html`<span class="sub">${doing(node)}</span>` : ''}</td>
+            <td class="mono hide-n">${node.ssh?.host ?? '—'}</td>
+            <td class="right">${use == null ? html`<span class="faint">—</span>` : html`<span class="pg"><span class="track"><i style="width:${Math.max(0, Math.min(100, use))}%"></i></span><b>${Math.round(use)}%</b></span>`}</td>
+            <td class="right">${mem == null ? html`<span class="faint">—</span>` : html`<b>${(mem / 1024).toFixed(1)}</b><span class="faint">${cap ? ` / ${gb(cap / 1024)}` : ' GB'}</span>`}</td>
+          </tr>`
+        })}</tbody>
+      </table>` : ''}
+      <div class="sec">metrics ${windowPick(this.minutes)}</div>
+      <div class="mcharts">${charts.map(([name, chart]) => chartBox(name, chart, this.minutes))}</div>
+      ${this.log.length ? html`<div class="sec">log</div><div class="log">${logLines(this.log, rankOf)}</div>` : ''}`
+    },
+  }
+}
+
+/* ---------- what a tile and a compute's card both say: what was bought and what it costs, then what it is at or what is wrong ---------- */
+const sep = html`<i class="sep">·</i>`
+const age = (c) => c.ended ? html`<span>ran <b>${span(Date.parse(c.ended.at) - Date.parse(c.created_at))}</b></span>` : html`<span>up <b>${span(now() - Date.parse(c.created_at))}</b></span>`
+const doing = ({ progress }) => progress ? `${progress.step}${progress.completion != null ? ` · ${Math.round(progress.completion * 100)}%` : ''}` : ''
+function ready(c) {
+  const wanted = Math.max(c.size.initial, c.ready, c.nodes?.length ?? 0)
+  return wanted > 1 && c.state !== 'deleted' ? html`<span class="n">${c.ready}/${wanted}</span>` : ''
+}
+function info(c, problem, corner = '') {
+  const tasks = c.tasks ?? {}, name = account(provider(c))
+  return html`<div class="info">
+      <span class="mc"><span class="tx">${machine(c)}</span>${name ? html`<span class="acct">· ${name}</span>` : ''}</span>
+      <span class="cost">${c.rate ? html`<b>${usd(c.rate)}</b><small>/h</small>${sep}` : ''}<b>${spent(c.cost)}</b><small> spent</small></span>
+      <span class="now">${problem || html`${age(c)}${[[tasks.running, 'running'], [tasks.queued, 'queued'], [tasks.succeeded, 'done']].map(([n, word]) => n ? html`${sep}<b>${n}</b> ${word}` : '')}`}</span>${corner}
+    </div>`
+}
+
+/* ---------- tiles: a live compute and its metrics, four to a page; every tile is one height, whatever it holds ---------- */
+/* The node's own collector's names: every other name a node reports is the user's, and goes to `custom`. */
+const READINGS = new Set(['cpu', 'mem_used_mb', 'mem_total_mb', 'gpu_util', 'gpu_mem_mb', 'gpu_mem_total_mb', 'gpu_temp_c', 'gpu_power_w', 'net_rx_kbps', 'net_tx_kbps', 'disk_used_pct'])
+const added = (values) => values.reduce((a, b) => a + b, 0)
+/* A gauge folds its nodes' values at each step into one; one that reads a used and a total is the percent of the summed totals. */
+const GAUGES = {
+  gpu: { label: 'GPU', unit: '%', read: ['gpu_util'], fold: mean },
+  vram: { label: 'VRAM', unit: '%', read: ['gpu_mem_mb', 'gpu_mem_total_mb'] },
+  cpu: { label: 'CPU', unit: '%', read: ['cpu'], fold: mean },
+  ram: { label: 'RAM', unit: '%', read: ['mem_used_mb', 'mem_total_mb'] },
+  disk: { label: 'disk', unit: '%', read: ['disk_used_pct'], fold: mean },
+  temp: { label: 'temp', unit: '°C', read: ['gpu_temp_c'], fold: (values) => Math.max(...values) },
+  power: { label: 'power', unit: 'W', read: ['gpu_power_w'], fold: mean },
+  net: { label: 'net ↓', unit: 'MB/s', read: ['net_rx_kbps'], fold: (values) => mean(values) / 8000, text: (v) => [v < 10 ? v.toFixed(1) : Math.round(v), 'MB/s'] },
+}
+const compact = (v) => {
+  const a = Math.abs(v)
+  return a >= 1e6 ? [+(v / 1e6).toPrecision(3), 'M'] : a >= 1e3 ? [+(v / 1e3).toPrecision(3), 'k'] : a && a < 0.01 ? [v.toExponential(0), ''] : [+v.toPrecision(3), '']
+}
+/* [tab, gauges] per page: what the compute's machine and what its nodes report give it. */
+function pagesOf(c, meter) {
+  const { gpu, vram, cpu, ram, disk, temp, power, net } = GAUGES
+  const custom = meter.custom.map((name) => ({ label: name, unit: '', read: [name], fold: mean, text: compact }))
+  const own = c.offer?.accelerator ?? c.specs?.[0]?.accelerator ? [['usage', [gpu, vram, cpu, ram]], ['hardware', [temp, power, disk, net]]] : [['usage', [cpu, ram, disk, net]]]
+  return [...own, ...Array.from({ length: Math.ceil(custom.length / 4) }, (_, i) => ['custom', custom.slice(4 * i, 4 * i + 4)])]
+}
+
+/* Per compute, across views and redraws: the page of metrics and of nodes it shows, the names its nodes report, what was read and when. */
+const meters = new Map()
+const meterOf = (id) => meters.get(id) ?? meters.set(id, { page: 0, nodes: 0, custom: [], asked: new Map(), read: new Map() }).get(id)
+
+/* Reads the metrics of the page `c` shows and `also` those named, unless they were read less than a cycle ago; `discover` asks too which names its nodes report. An ended compute is read up to its end. */
+async function measure(c, { minutes = 15, also = [], discover = false } = {}) {
+  const meter = meterOf(c.id), pages = pagesOf(c, meter)
+  const names = [...new Set([...pages[Math.min(meter.page, pages.length - 1)][1].flatMap((g) => g.read), ...also])]
+  const at = now()
+  if (names.every((name) => at - (meter.asked.get(name) ?? 0) < 30_000)) return false
+  for (const name of names) meter.asked.set(name, at)
+  await Promise.all([
+    discover && call('read_metrics', { compute: c.id }).then((nodes) => { meter.custom = [...new Set(nodes.flatMap((node) => Object.keys(node.values ?? {})))].filter((name) => !READINGS.has(name)).sort() }),
+    call('read_metric_history', { compute: c.id, name: names, minutes, step_seconds: Math.max(30, minutes), ...(c.ended ? { until: c.ended.at } : {}) }).then((answer) => { for (const name of names) meter.read.set(name, (answer.series ?? []).filter((s) => s.name === name)) }),
+  ])
+  return true
+}
+
+/* [at, value, lowest, highest] per step: the nodes folded into one, and the least and the most any of them has. `node` reads that one alone.
+   The newest step is left out while some of the nodes the one before it had are still to report: a mean of the first to do so is not the compute's. */
+function steps(meter, g, node) {
+  const [name, total] = g.read
+  const caps = total && new Map((meter.read.get(total) ?? []).map((s) => [s.node, Math.max(0, ...s.values.filter((v) => v != null))]))
+  const at = new Map()
+  for (const s of meter.read.get(name) ?? []) {
+    if ((node && s.node !== node) || (caps && !caps.get(s.node))) continue
+    s.at.forEach((t, i) => { if (s.values[i] != null) (at.get(t) ?? at.set(t, []).get(t)).push([s.values[i], caps?.get(s.node)]) })
+  }
+  const fold = caps ? (values) => 100 * added(values.map(([v]) => v)) / added(values.map(([, cap]) => cap)) : (values) => g.fold(values.map(([v]) => v))
+  const all = [...at].sort(([a], [b]) => a - b)
+  if (all.length > 1 && all.at(-1)[1].length < all.at(-2)[1].length) all.pop()
+  return all.map(([t, values]) => {
+    const each = values.map((value) => fold([value]))
+    return [t, fold(values), Math.min(...each), Math.max(...each)]
+  })
+}
+/* From the first step to the newest of all that was read, an hour at most. */
+function reach(meter) {
+  const read = [...meter.read.values()].flat().filter((s) => s.at.length)
+  const end = Math.max(...read.map((s) => s.at.at(-1)))
+  return [Math.max(end - 3_600_000, Math.min(...read.map((s) => s.at[0]))), end]
+}
+/* The range of a line that is not a percent, with room around it. */
+function roomy(lo, hi) {
+  const room = (hi - lo || Math.abs(hi) || 1) * 0.35
+  return [lo - room, hi + room]
+}
+
+let grads = 0
+/* Over [t0, t1], or the last 15 minutes up to the newest step; a percent on 0–100, anything else on its own range with room around it. */
+function trend(points, percent, [t0, t1] = [points.at(-1)[0] - 15 * 60_000 + 30_000, points.at(-1)[0]]) {
+  const w = 100, h = 22
+  const values = points.map(([, v]) => v)
+  const [lo, hi] = percent ? [0, 100] : roomy(Math.min(...values), Math.max(...values))
+  const at = points.map(([t, v]) => [Math.max(0, (t - t0) / (t1 - t0 || 1)) * w, h - 1 - ((Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo)) * (h - 3)])
+  const line = at.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ')
+  const id = `g${grads++}`
+  return html`<svg class="trend" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".28"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs><polygon points="${at[0][0].toFixed(2)},${h} ${line} ${at.at(-1)[0].toFixed(2)},${h}" fill="url(#${id})"/><polyline points="${line}" class="ln" vector-effect="non-scaling-stroke"/></svg>`
+}
+
+const flat = html`<svg class="trend"><line x1="0" y1="50%" x2="100%" y2="50%" class="dash"/></svg>`
+const unread = (g) => html`<div class="mb none"><span class="lb">${g.label}</span><span class="v">—</span>${flat}</div>`
+/* A gauge in a tile. The number is the line's last step. */
+function block(meter, g) {
+  const points = meter ? steps(meter, g) : []
+  if (!points.length) return unread(g)
+  const [value, unit] = g.text ? g.text(points.at(-1)[1]) : [Math.round(points.at(-1)[1]), g.unit]
+  return html`<div class="mb"><span class="lb" title="${g.label}">${g.label}</span><span class="v">${value}<small>${unit}</small></span>${trend(points, g.unit === '%')}</div>`
+}
+/* A gauge in a compute's card: over the line, a band from the lowest node to the highest, or down to the floor when there is one node. */
+function dial(meter, g) {
+  const points = meter ? steps(meter, g) : []
+  if (!points.length) return unread(g)
+  const [t0, t1] = reach(meter)
+  const low = Math.min(...points.map(([, , v]) => v)), top = Math.max(...points.map(([, , , v]) => v))
+  const [lo, hi] = g.unit === '%' || g.unit === '°C' ? [0, 100] : g.unit ? [0, top * 1.15 || 1] : roomy(low, top)
+  const alone = points.every(([, , v, w]) => v === w)
+  const chart = { def: { ...g, per: 1 }, at: points.map(([t]) => t), line: points.map(([, v]) => v), band: points.map(([, , v, w]) => [alone ? lo : v, w]), t0, t1, lo, hi, cap: null }
+  return html`<div class="mb"><span class="lb" title="${g.label}">${g.label}</span><span class="v"><span class="num">${reading(chart.def, chart.line.at(-1))}</span><span class="r">${alone ? '' : spread(chart)}</span></span>${plot(chart, { w: 160, h: 44, bare: true })}</div>`
+}
+
+/* One node among its compute's: what it uses, or what it is doing until it is ready. */
+function nodeCell(c, node, meter, gpu) {
+  const last = (name) => meter.read.get(name)?.find((s) => s.node === node.id)?.values.findLast((v) => v != null)
+  const gauge = gpu ? GAUGES.gpu : GAUGES.cpu
+  const points = node.state === 'ready' || node.state === 'deleted' ? steps(meter, gauge, node.id) : []
+  const load = points.at(-1)?.[1]
+  const [used, total] = (gpu ? ['gpu_mem_mb', 'gpu_mem_total_mb'] : ['mem_used_mb', 'mem_total_mb']).map(last)
+  const show = (name, unit) => last(name) == null ? html`<small>— ${unit}</small>` : `${Math.round(last(name))}${unit === '%' ? '' : ' '}${unit}`
+  const error = said(node.last_error)
+  const foot = error ? html`<span class="st k-bad">${error}</span>`
+    : !points.length ? html`<small>${doing(node) || (node.state === 'ready' ? 'no metrics yet' : '')}</small>`
+    : html`<span>${used == null ? '' : html`${(used / 1024).toFixed(1)}<small>${total ? ` / ${gb(total / 1024)}` : ' GB'}</small>`}</span>${gpu ? html`<span class="hide-n">${show('gpu_power_w', 'W')}</span><span>${show('gpu_temp_c', '°C')}</span>` : html`<span><small>disk </small>${show('disk_used_pct', '%')}</span>`}`
+  const tip = [`rank ${node.rank}`, node.state, load != null && `${gauge.label} ${Math.round(load)}%`, node.ssh?.host, doing(node), error].filter(Boolean).join(' · ')
+  return html`<button class="nd" data-act="go" data-ref="${c.id}" data-node="${node.id}" title="${tip}" aria-label="${tip}">
+    <span>${chip({ color: tone(node.state, load), tip })}node ${node.rank}${load == null ? html`<span class="st k-${kind(node.state)}">${node.state}</span>` : html`<span class="use">${Math.round(load)}<small>%</small></span>`}</span>
+    ${points.length ? trend(points, true, reach(meter)) : flat}
+    <span class="ft">${foot}</span>
+  </button>`
+}
+
+/* The pages of metrics of `c`, each gauge drawn by `gauge`, with `aside` of the meter at the end of the tabs; until there is something to draw, what is being waited for. */
+function zone(c, gauge = block, aside = () => '') {
+  const meter = meterOf(c.id), pages = pagesOf(c, meter)
+  if (!(c.ready || c.ended) || ![...meter.read.values()].some((series) => series.length)) {
+    const [node, ...others] = c.nodes ?? []
+    const wait = c.ended ? 'no metrics were kept' : c.state === 'requested' ? 'no machine yet' : c.ready ? 'no metrics yet' : (node && !others.length && doing(node)) || 'metrics show up once a node is ready'
+    return html`<div class="tabs"><span class="wait">${wait}</span></div><div class="pages"><div class="page">${pages[0][1].map((g) => gauge(null, g))}</div></div>`
+  }
+  const on = pages[Math.min(meter.page, pages.length - 1)][0]
+  const tabs = pages.reduce((first, [tab], i) => first.has(tab) ? first : first.set(tab, i), new Map())
+  return html`<div class="tabs">${[...tabs].map(([tab, i]) => html`<button class="${tab === on ? 'on' : ''}" data-act="page" data-ref="${c.id}" data-of="page" data-page="${i}">${tab}</button>`)}${aside(meter)}</div>
+    <div class="pages" data-ref="${c.id}" data-of="page">${pages.map(([tab, gauges]) => html`<div class="page" data-tab="${tab}">${gauges.map((g) => gauge(meter, g))}</div>`)}</div>`
+}
+
+/* A strip turns the pages its meter counts under `of`: those of the metrics, or those of the nodes. */
+const stripOf = (id, of) => [...main.querySelectorAll('.pages[data-ref]')].find((strip) => strip.dataset.ref === id && strip.dataset.of === of)
+/* A strip is put back on its page after every draw and every resize: one whose width changed is left between pages otherwise. */
+const settle = (strip) => { strip.scrollLeft = meterOf(strip.dataset.ref)[strip.dataset.of] * strip.clientWidth }
+const strips = new ResizeObserver((entries) => { for (const { target } of entries) settle(target) })
+function showTab(strip) {
+  const tab = strip.children[Math.round(strip.scrollLeft / strip.clientWidth)]?.dataset.tab
+  for (const button of strip.previousElementSibling.children) button.classList.toggle('on', button.textContent === tab)
+}
+
+/* Turns a strip to the page a tab or a drag asked for. A page of metrics is read as it comes, and only it is drawn again: a whole draw would cut the scroll to it short. */
+async function turn(c, { of, page: asked, scrolled }, wants, gauge) {
+  const meter = meterOf(c.id), page = +asked
+  if (page === meter[of]) return
+  meter[of] = page
+  const strip = stripOf(c.id, of)
+  if (!scrolled) strip?.scrollTo({ left: page * strip.clientWidth, behavior: 'smooth' })
+  if (of === 'nodes') return
+  const shown = await measure(c, wants) && stripOf(c.id, of)?.children[page]
+  if (!shown) return
+  shown.innerHTML = fill(pagesOf(c, meter)[page][1].map((g) => gauge(meter, g)))
+  hover(shown)
+}
+
+function tile(c) {
+  const problem = said(c.error) || c.placement?.reason
+  return html`<div class="tile k-${kind(c.state)}" data-act="go" data-ref="${c.id}">
+    <div class="hd"><span class="nm">${logo(provider(c))}<span>${c.name ?? c.id}</span></span><span class="st">${c.state}${ready(c)}</span></div>
+    ${info(c, problem && flag(problem, 'req'))}
+    <div class="zone">${zone(c)}</div>
+  </div>`
+}
+
+/* ---------- list_computes: inline, the ended computes are one row, so `history` does not set the card's height ---------- */
+/* One loop reads both, so a view has one: the list every 10s, and from the first beat on each tile's page of metrics every 30s. */
+function computesView(items) {
+  return {
+    items, listed: now(), open: new Set(), period: 10_000, first: 0,
+    async refresh() {
+      if (now() - this.listed >= 10_000) { this.listed = now(); this.items = await call('list_computes', { ...input, raw: false }) }
+      await Promise.all(this.items.filter((c) => c.state !== 'deleted' && c.ready).map((c) => measure(c, { discover: true })))
+      return true
+    },
+    async act(act, data) {
+      if (act === 'ended') go(() => computesView(this.items))
+      if (act === 'runs') { if (!this.open.delete(data.name)) this.open.add(data.name); draw() }
+      const c = act === 'page' && this.items.find((c) => c.id === data.ref)
+      if (!c) return
+      try { await turn(c, data, {}, block) } catch (error) { this.trouble = error.message; draw() }
+    },
+    draw() {
+      const live = this.items.filter((c) => c.state !== 'deleted')
+      const ended = this.items.filter((c) => c.state === 'deleted')
+      const total = (list, key) => list.reduce((sum, c) => sum + (c[key] ?? 0), 0)
+      const sum = html`<div class="sum"><span><b>${live.length}</b> live</span><span><b>${usd(total(live, 'rate'))}</b>/h</span><span><b>${spent(total(live, 'cost'))}</b> spent</span>${this.trouble ? flag(this.trouble) : ''}</div>`
+      const tiles = live.length ? html`<div class="tiles">${live.map((c) => tile(c))}</div>` : ''
+      if (!whole()) return html`${sum}${tiles}${ended.length ? html`<div class="list"><button class="li gone" data-act="ended"><i class="dot"></i><span class="n"><span class="nm">${ended.length} ended · ${spent(total(ended, 'cost'))}</span></span></button></div>` : ''}`
+      const groups = new Map()
+      for (const c of [...ended].sort((a, b) => Date.parse(b.ended.at) - Date.parse(a.ended.at))) (groups.get(c.name ?? c.id) ?? groups.set(c.name ?? c.id, []).get(c.name ?? c.id)).push(c)
+      return html`<div class="row">${stack.length > 1 ? iconButton('back', 'back', 'Back') : ''}${sum}</div>
+      ${tiles}
+      ${groups.size ? html`<div class="sec">ended</div><div class="list">${[...groups].map(([name, runs]) => {
+        const [last] = runs, many = runs.length > 1, open = many && this.open.has(name)
+        return html`<button class="li gone" ${many ? html`data-act="runs" data-name="${name}" aria-expanded="${open}"` : html`data-act="go" data-ref="${last.id}"`}><i class="dot"></i><span class="n"><span class="nm">${name}</span>${many ? html`<span class="x">×${runs.length}</span>` : ''}<span class="m">${[machine(last), provider(last).name].filter(Boolean).join(' · ')}</span></span><span class="r">${since(last.ended.at)}</span><span class="r">${spent(total(runs, 'cost'))}</span></button>
+        ${open ? runs.map((c) => html`<button class="li gone in" data-act="go" data-ref="${c.id}"><i></i><span class="n">${when(c.ended.at)}</span><span class="r">${c.ended.cause}</span><span class="r">${spent(c.cost)}</span></button>`) : ''}`
+      })}</div>` : ''}`
+    },
+  }
+}
+
+/* ---------- list_offers ---------- */
+function offersView(page) {
+  return {
+    draw() {
+      const items = page.items ?? []
+      const names = new Set(items.map((o) => o.accelerator ?? null))
+      const name = names.size === 1 && !names.has(null) ? [...names][0] : 'offers'
+      const perGpu = items.filter((o) => o.accelerator && o.price != null).map((o) => o.price / o.accelerator_count)
+      const gpus = items.some((o) => o.accelerator)
+      return html`<div class="row"><span class="name">${name}</span></div>
+      <div class="meta"><span><b>${page.total ?? items.length}</b> offers</span>${perGpu.length ? html`<span>cheapest <b>${usd(Math.min(...perGpu))}</b>/GPU·h</span>` : ''}</div>
+      ${items.length ? html`<table class="offers"><tbody>${items.map((o) => html`<tr>
+        <td>${o.accelerator ? html`<b>${o.accelerator_count} × ${o.accelerator}</b>${o.vram ? html` <span class="faint">${gb(o.vram)}</span>` : ''}<span class="sub mono">${o.instance_type}</span>` : html`<b>${o.instance_type}</b><span class="sub">${o.cpus} vCPU · ${gb(o.memory_gb)}</span>`}</td>
+        <td class="hide-n"><span class="who">${logo({ kind: o.kind, name: o.provider_name })}${account({ kind: o.kind, name: o.provider_name })}</span>${o.region ? html`<span class="sub">${o.region}</span>` : ''}</td>
+        ${gpus ? html`<td class="right">${o.accelerator && o.price != null ? html`<b>${usd(o.price / o.accelerator_count)}</b><span class="faint">/GPU·h</span>` : html`<span class="faint">—</span>`}</td>` : ''}
+        <td class="right"><b>${usd(o.price)}</b><span class="faint">/h</span>${o.spot_price != null && o.spot_price === o.price ? html`<span class="tag spot">spot</span>` : ''}${o.billing_unit === 'hour' ? html`<span class="tag">hourly</span>` : ''}${o.on_demand_price != null && o.on_demand_price !== o.price ? html`<span class="sub">on demand ${usd(o.on_demand_price)}</span>` : ''}</td>
+      </tr>`)}</tbody></table>` : ''}`
+    },
+  }
+}
+
+/* ---------- read_metric_history ---------- */
+function metricsView(answer) {
+  return {
+    answer, minutes: input.minutes ?? 60, until: input.until ? Date.parse(input.until) : null, first: 30_000,
+    get period() { return this.until == null ? 30_000 : 0 },
+    async refresh() {
+      this.answer = await call('read_metric_history', { compute: input.compute, name: input.name, minutes: this.minutes, step_seconds: Math.max(5, this.minutes), ...(input.agg ? { agg: input.agg } : {}), ...(input.node ? { node: input.node } : {}) })
+      return true
+    },
+    act(act, data) {
+      if (act !== 'window') return
+      this.minutes = +data.minutes
+      this.until = null
+      loop()
+    },
+    draw() {
+      const t1 = this.until ?? now()
+      const series = this.answer.series ?? []
+      const names = input.name ?? [...new Set(series.map((s) => s.name))]
+      const measured = new Set(series.map((s) => s.node)).size
+      return html`<div class="row"><button class="name go" data-act="go" data-ref="${input.compute}">${input.compute}</button><span class="sp"></span>${windowPick(this.minutes)}</div>
+      <div class="meta"><span><b>${measured}</b> ${measured === 1 ? 'node' : 'nodes'}</span>${this.until ? html`<span>until <b>${clock(this.until)}</b></span>` : ''}${this.trouble ? flag(this.trouble) : ''}</div>
+      <div class="mcharts">${names.map((name) => chartBox(name, chartOf(series, name, t1 - this.minutes * 60_000, t1), this.minutes))}</div>`
+    },
+  }
+}
+
+/* ---------- run_script: a card per run, the same height whatever state its task is in ---------- */
+function runView(answer) {
+  if (typeof answer === 'string') return { draw: () => html`<pre class="help">${answer}</pre>` }
+  return {
+    hosts: new Map((answer.computes ?? []).map((c) => [c.id, c])), runs: answer.runs.map((r) => ({ ...r })), tasks: new Map(), logs: new Map(), period: 3000, first: 0,
+    settled(r) { return !r.task || SETTLED.has(this.tasks.get(r.task)?.state) },
+    async refresh() {
+      const queued = this.runs.filter((r) => r.task)
+      const on = [...new Set(queued.map((r) => r.compute))]
+      await Promise.all(on.map(async (id) => {
+        const [page, where] = await Promise.all([call('list_tasks', { compute: id, limit: 50 }), call('get_compute', { ref: id })])
+        for (const task of page.items) if (queued.some((r) => r.task === task.id)) this.tasks.set(task.id, task)
+        this.hosts.set(id, where)
+      }))
+      await Promise.all(queued.map(async (r) => { this.logs.set(r.task, (await call('read_log', { task: r.task, types: ['node.console'], limit: 5 })).items) }))
+      for (const r of this.runs) if (this.settled(r)) r.refused = null
+      return !this.runs.every((r) => this.settled(r))
+    },
+    async act(act, data) {
+      if (act !== 'cancel') return
+      const r = this.runs.find((run) => run.task === data.task)
+      r.refused = null
+      try {
+        const outcome = (await call('cancel_task', { tasks: [r.task] }))[r.task]
+        if (outcome?.error) r.refused = outcome.error
+        else if (outcome) this.tasks.set(r.task, outcome)
+      } catch (error) { r.refused = error.message }
+      loop()
+    },
+    draw() {
+      const file = input.path?.split('/').pop() ?? ''
+      return this.runs.map((r) => this.card(r, file))
+    },
+    card(r, file) {
+      if (r.error) return html`<div class="run"><div class="row"><i class="dot k-bad"></i><span class="name">${file}</span><span class="sp"></span>${stateTag('failed')}</div><div class="meta">${flag(r.error)}</div></div>`
+      const task = this.tasks.get(r.task)
+      const state = task?.state ?? 'queued'
+      const attempts = [...(task?.executions ?? [])].sort((a, b) => a.rank - b.rank)
+      const ranks = [...attempts.reduce((latest, e) => latest.set(e.rank, e), new Map()).values()]
+      const started = attempts.map((e) => e.started_at).filter(Boolean).map(Date.parse)
+      const elapsed = started.length ? span((task.finished_at ? Date.parse(task.finished_at) : now()) - Math.min(...started)) : null
+      const name = task?.function?.name
+      const where = this.hosts.get(r.compute)
+      const rankOf = (id) => where?.nodes?.find((node) => node.id === id)?.rank
+      const failed = attempts.find((e) => e.error)
+      const wrong = r.refused ?? this.trouble ?? (failed && `rank ${rankOf(failed.node_id) ?? failed.rank} · ${said(failed.error)}`)
+      const placed = ranks.length > 0 && (started.length > 0 || !where || where.state === 'ready')
+      const nodes = placed && chips(ranks.map((e) => ({ color: FILL[kind(e.state)], tip: `rank ${rankOf(e.node_id) ?? e.rank} · ${e.state}`, act: 'go', ref: r.compute, node: e.node_id })))
+      const on = where && !(wrong && nodes) ? html`<span class="on">on<button class="go cut" data-act="go" data-ref="${where.id}">${where.name ?? where.id}</button></span>` : ''
+      const lines = this.logs.get(r.task) ?? []
+      return html`<div class="run">
+        <div class="row"><i class="dot k-${kind(state)}" title="${state}"></i><span class="name">${name ?? file}</span>${name && name !== file ? html`<span class="cut faint">${file}</span>` : ''}<span class="sp"></span>${elapsed ? html`<span class="st">${elapsed}</span>` : stateTag(state)}${SETTLED.has(state) ? '' : html`<button class="act danger" data-act="cancel" data-task="${r.task}">cancel</button>`}${openButton(`/tasks/${r.task}`)}</div>
+        <div class="meta">${wrong ? html`${on}${nodes}${flag(wrong)}` : html`${on}${nodes || (where ? html`${where.state === 'ready' ? '' : stateTag(where.state)}<span>${where.ready}/${where.nodes?.length || where.size.initial} ready</span>` : '')}<span class="hide-n faint">${r.task}</span>`}</div>
+        <div class="log tail">${lines.length ? logLines(lines, rankOf) : html`<div class="wait">${SETTLED.has(state) ? 'no output' : started.length ? 'waiting for output…' : 'waiting for a node…'}</div>`}</div>
+      </div>`
+    },
+  }
+}
+
+const VIEWS = { compute: computeView, computes: computesView, offers: offersView, metrics: metricsView, run: runView }
+request('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'skyward', version: '1' }, appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] } })
+  .then((result) => { context(result?.hostContext); notify('ui/notifications/initialized', {}) })
+</script>
+</body>
+</html>

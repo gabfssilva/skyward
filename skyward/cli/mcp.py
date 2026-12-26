@@ -15,16 +15,24 @@ their names rather than their values, and what it reads may be kept anywhere.
 
 The annotations are what a host asks permission by: the reads say they only read,
 and every tool that buys, changes or ends machines says so.
+
+A host that renders MCP Apps also shows five of them as a view: a compute, the
+computes, offers, a metric history and a script's runs (``mcp.html``, one ``ui://``
+resource per view). A view is drawn from the answer the assistant got, and reads on
+through the same server's read-only tools, which such a host runs without asking;
+Cancel is the one thing a view does that changes anything.
 """
 
 from __future__ import annotations
 
+import html
 import io
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.resources import files
 from itertools import groupby
 from pathlib import Path
 from typing import Annotated, Literal
@@ -32,6 +40,7 @@ from typing import Annotated, Literal
 import httpx
 import msgspec
 from mcp.server import MCPServer
+from mcp.server.apps import Apps
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from msgspec import Struct
@@ -97,11 +106,18 @@ BUY = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_h
 CHANGE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True)
 RUN = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True)
 
+VIEWS = {"get_compute": "compute", "list_computes": "computes", "list_offers": "offers", "read_metric_history": "metrics", "run_script": "run"}
+"""The tools a host that renders MCP Apps shows as a view, and the view each one is (``mcp.html``'s ``data-view``)."""
+
 
 def server(url: str) -> MCPServer:
     """The MCP server over the daemon at ``url``; ``run("stdio")`` serves it."""
     tools = Tools(url)
-    served = MCPServer("skyward", version=current(), instructions=INSTRUCTIONS, log_level="WARNING")
+    page = files(__package__).joinpath("mcp.html").read_text()
+    apps = Apps()
+    for view in VIEWS.values():
+        apps.add_html_resource(f"ui://skyward/{view}", page.replace("__VIEW__", view).replace("__CONSOLE__", html.escape(url.rstrip("/"))), name=view)
+    served = MCPServer("skyward", version=current(), instructions=INSTRUCTIONS, log_level="WARNING", extensions=[apps])
     for tool, hints in (
         (tools.list_computes, READ),
         (tools.get_compute, READ),
@@ -121,7 +137,9 @@ def server(url: str) -> MCPServer:
         (tools.cancel_task, CHANGE),
         (tools.exec_command, RUN),
     ):
-        served.add_tool(tool, annotations=hints, structured_output=False)
+        view = VIEWS.get(tool.__name__)
+        meta = None if view is None else {"ui": {"resourceUri": f"ui://skyward/{view}"}}
+        served.add_tool(tool, annotations=hints, structured_output=False, meta=meta)
     return served
 
 
@@ -1028,4 +1046,4 @@ def _brief(answer: object) -> object:
     return pruned(msgspec.to_builtins(answer, builtin_types=(datetime,)))
 
 
-__all__ = ["HIDDEN", "INSTRUCTIONS", "Tools", "server"]
+__all__ = ["HIDDEN", "INSTRUCTIONS", "VIEWS", "Tools", "server"]

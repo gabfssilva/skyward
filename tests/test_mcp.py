@@ -21,10 +21,10 @@ import pytest
 pytest.importorskip("mcp", reason="sky mcp needs: pip install 'skyward[mcp]'")
 
 from mcp import Client, StdioServerParameters  # noqa: E402
-from mcp.types import TextContent  # noqa: E402
+from mcp.types import TextContent, TextResourceContents  # noqa: E402
 
 import skyward as sky  # noqa: E402
-from skyward.cli.mcp import HIDDEN  # noqa: E402
+from skyward.cli.mcp import HIDDEN, VIEWS  # noqa: E402
 from skyward.server.persistence.metrics import MetricStore  # noqa: E402
 from skyward.shared.schemas import MetricSample  # noqa: E402
 from tests.conftest import SKY, given, serving  # noqa: E402
@@ -68,6 +68,17 @@ def describe_the_tools() -> None:
         assert {name for name, hint in hints.items() if hint and hint.read_only_hint} == READS
         assert {name for name, hint in hints.items() if hint and hint.destructive_hint} == CHANGES
         assert all((hint := hints[name]) and hint.read_only_hint is False for name in BUYS), "buying machines is not a read"
+
+    async def five_show_a_view_whose_links_open_the_daemons_console(alone: str) -> None:
+        async with connected(alone) as client:
+            uris = {tool.name: (tool.meta or {}).get("ui", {}).get("resourceUri") for tool in (await client.list_tools()).tools}
+            pages = {name: (await client.read_resource(uri)).contents for name, uri in uris.items() if uri}
+
+        assert pages.keys() == VIEWS.keys()
+        for name, [page] in pages.items():
+            assert isinstance(page, TextResourceContents)
+            assert page.mime_type == "text/html;profile=mcp-app"
+            assert f'data-view="{VIEWS[name]}" data-console="{alone}"' in page.text
 
 
 @pytest.mark.local
