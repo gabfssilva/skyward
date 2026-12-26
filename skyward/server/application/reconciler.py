@@ -222,14 +222,18 @@ class Reconciler:
                 log.bind(node_id=node.id).info("rank {} runs another image: refreshing it", node.rank)
                 await self._nodes.observe(node.id, "bootstrapping")
                 await self._announce("bootstrapping", compute.id, node.id)
-            if drifted:
+            adopted = any(node.state in LIVE and node.generation < compute.generation for node in nodes)
+            if adopted:
+                await self._nodes.adopt(compute.id, compute.generation)
+            if drifted or adopted:
                 nodes = await self._nodes.of(compute.id)
 
         alive = [node for node in nodes if node.state in LIVE]
         load, holding, owed = await self._tasks.pressure(compute.id)
         buy, spare = demand(compute, nodes, load)
         lower, upper = bounds(compute.spec)
-        idle = self._idlers(alive, holding, owed, compute.spec.options.autoscale_idle_timeout)
+        standing = not buy and sum(1 for node in alive if node.state == "ready") >= lower
+        idle = self._idlers(alive, holding, owed, compute.spec.options.autoscale_idle_timeout, standing)
         surplus = self._surplus(compute, alive, spare, idle)
 
         log.debug(
@@ -356,7 +360,7 @@ class Reconciler:
         leavable = [node for node in alive if node.id in idle]
         return sorted(leavable, key=lambda node: node.rank, reverse=True)[:surplus]
 
-    def _idlers(self, nodes: Sequence[Node], holding: Counter[str], owed: frozenset[int], idle_timeout: float) -> set[str]:
+    def _idlers(self, nodes: Sequence[Node], holding: Counter[str], owed: frozenset[int], idle_timeout: float, standing: bool) -> set[str]:
         """Nodes with nothing on them, and nothing owed to them, for long enough.
 
         The clock starts at ``ready``, and only runs while the node stays leavable:
@@ -364,12 +368,17 @@ class Reconciler:
         been idle for zero seconds when it arrives. It is read on every pass, not only
         on one with machines to give back: a node that has sat idle for an hour when
         the pool is resized has been idle for an hour, not since the resize.
+
+        It does not run while the pool is short of its floor or still buying, which is
+        what ``standing`` says. A client submits nothing until the compute is ready, so
+        a machine that came up first and waited ten minutes for the others was never
+        without work, only early.
         """
         now = monotonic()
 
         idle: set[str] = set()
         for node in nodes:
-            if not leavable(node, holding, owed):
+            if not standing or not leavable(node, holding, owed):
                 self._idle.pop(node.id, None)
                 continue
 
@@ -513,7 +522,9 @@ def demand(compute: Compute, nodes: Sequence[Node], load: int) -> tuple[int, int
     came up is not bought again, because the pool is standing on what it does have
     and ``min`` is what says whether that is enough. Once per generation, and a
     generation is a resize — a pool grown from three to eight asks for five, and
-    what is already up counts whichever definition bought it.
+    what is already up counts whichever definition bought it. It goes on counting once
+    it is gone, because a pass writes the new generation on the machines it finds up:
+    a machine given back is not a hole in the opening size for the next pass to fill.
 
     What holds the size afterwards is the floor. Without a ``max`` the compute is
     not elastic and the load says nothing: it is held at ``min`` and tolerated up to
@@ -532,6 +543,11 @@ def demand(compute: Compute, nodes: Sequence[Node], load: int) -> tuple[int, int
     bounds and left the opening size where it was — and buying the difference would
     be this function contradicting itself inside one pass: machines bought by one
     term and counted as surplus by the other, paid for and then drained.
+
+    What is given back is counted over the machines that are ready, not over the ones
+    alive, because only a ready one can go. Counting the ones still booting would have
+    the pool pay for each of them with a machine that works, and fall under its floor
+    on the promise of machines that may never arrive.
     """
     alive = sum(1 for node in nodes if node.state in LIVE)
 
@@ -547,7 +563,9 @@ def demand(compute: Compute, nodes: Sequence[Node], load: int) -> tuple[int, int
 
     spent = sum(1 for node in nodes if node.generation == compute.generation or node.state in LIVE)
 
-    return max(hold - alive, opening - spent, 0), alive - ceiling
+    ready = sum(1 for node in nodes if node.state == "ready")
+
+    return max(hold - alive, opening - spent, 0), ready - ceiling
 
 
 def bounds(spec: ComputeSpec) -> tuple[int, int]:

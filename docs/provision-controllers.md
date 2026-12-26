@@ -27,7 +27,7 @@ The forms mean:
 | `Nodes(initial=8, min=4)` | 8 | 4 | 8 | Four ready nodes |
 | `Nodes(initial=4, min=2, max=16)` | 4 | 2 | 16 | Two ready nodes |
 
-`initial` is requested once per generation, counted against the node rows the request created rather than against the machines that survived: a launch that failed is not retried, because the pool already stands on what it does have. An omitted `min` defaults to `initial`, which is why `nodes=4` is self-healing and `Nodes(initial=8, min=4)` is not.
+`initial` is requested once per generation, counted against the node rows the request created rather than against the machines that survived: a launch that failed is not retried, because the pool already stands on what it does have. A resize counts the nodes that are up towards the new generation, and they keep counting after they leave: a node drained by scale-down is not bought again to reach `initial`. An omitted `min` defaults to `initial`, which is why `nodes=4` is self-healing and `Nodes(initial=8, min=4)` is not.
 
 The lower bound is the number of ready nodes required before `status.state` becomes `"ready"`, and the count reconciliation holds the pool to afterwards. The upper bound limits demand-driven growth. With no outstanding work, reconciliation retains what it has; it does not provision the upper bound merely because it is available, and it gives nodes back only when a `max` made the Compute elastic.
 
@@ -142,7 +142,7 @@ When a task finishes, the dispatcher wakes reconciliation and dispatch again. Th
 
 ## Drain and scale-down
 
-When the target is below the number of live nodes, the reconciler marks idle nodes as `draining`. A draining node is removed from new task placement but remains available until executions already assigned to it finish. Once it holds no work, the connector disconnects and `Machines` asks the provider to terminate it.
+When the target is below the number of ready nodes, the reconciler marks idle nodes as `draining`. Nodes still coming up do not count towards the surplus, so scale-down never takes the ready nodes below the target. The idle clock runs only while the Compute has its lower bound of ready nodes and has nothing left to buy: nodes that wait for the rest of the pool to open are not idle. A draining node is removed from new task placement but remains available until executions already assigned to it finish. Once it holds no work, the connector disconnects and `Machines` asks the provider to terminate it.
 
 Compute deletion skips the idle wait: its desired node count becomes zero and all nodes are drained and terminated. The Compute reaches `status.state="deleted"` only after provider resources and shared infrastructure have been released.
 

@@ -87,6 +87,12 @@ class NodeStore:
         await row.save().run()
         return await self.get(compute, row.id)
 
+    async def adopt(self, compute: str, generation: int) -> None:
+        """The machines that are up belong to this definition now, whichever one bought them."""
+        await NodeRow.update({NodeRow.generation: generation, NodeRow.revision: NodeRow.revision + 1}).where(
+            (NodeRow.compute_id == compute) & NodeRow.state.is_in(list(LIVE)) & (NodeRow.generation < generation),
+        ).run()
+
     async def launched(self, node_id: str, machine: Machine, offer: Offer | None = None, market: Market | None = None) -> None:
         """The provider answered with an id. Now the row can point at something.
 

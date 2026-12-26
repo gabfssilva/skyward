@@ -27,10 +27,13 @@ from skyward.server.persistence.tables import ComputeRow, EventRow, LeaseRow
 from skyward.server.persistence.tasks import TaskStore
 from skyward.shared.errors import TaskFailedError
 from skyward.shared.events import ComputeDeleted
-from skyward.shared.schemas import Compute, ComputeCreate, ComputeSpecPatch, LeaseClaim, Node, NodeBounds, Task, TaskCreate
+from skyward.shared.schemas import Compute, ComputeCreate, ComputeSpecPatch, LeaseClaim, Node, NodeBounds, NodeState, Task, TaskCreate
 from tests.conftest import given
 
 pytestmark = pytest.mark.local
+
+IDLE = SPEC.options.autoscale_idle_timeout + 1
+"""Long enough for a machine with nothing on it to be given back."""
 
 
 class CountingNodes(NodeStore):
@@ -136,6 +139,68 @@ def describe_a_pool_scaled_down() -> None:
 
         assert (await _node(nodes, compute, spare.id)).state == "deleting", "idle for longer than the timeout, counted from when it became idle"
         assert (await _node(nodes, compute, kept.id)).state == "ready"
+
+
+def describe_an_elastic_pool_resized_before_any_work_reached_it() -> None:
+    """A client submits nothing until the compute is ready, so the queue is empty for as long as the pool is opening."""
+
+    async def it_becomes_ready_with_every_machine_it_has_when_the_new_floor_is_already_met(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        computes, compute, nodes, reconciler, clock = await _opening(tmp_path, monkeypatch, ready=13, booting=2, lost=0)
+        standing = await _ids(nodes, compute, "ready")
+
+        await _resized(computes, compute, NodeBounds(initial=15, min=5, max=20))
+        await reconciler.compute(compute)
+
+        assert (await computes.get(compute)).status.state == "ready", "thirteen are up and five is the floor"
+        assert await _ids(nodes, compute, "ready") == standing, "waiting for the pool to open is not idling"
+
+    async def it_shrinks_to_the_floor_without_buying_back_what_it_gives_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        computes, compute, nodes, reconciler, clock = await _opening(tmp_path, monkeypatch, ready=13, booting=1, lost=1)
+        await _resized(computes, compute, NodeBounds(initial=15, min=12, max=15))
+
+        for _ in range(20):
+            await reconciler.compute(compute)
+            assert len(await _ids(nodes, compute, "ready")) >= 12, "the floor is met, and giving machines back never breaks it"
+            clock.now += IDLE
+            await _advance(nodes, compute)
+
+        rows = await nodes.of(compute)
+        assert len(rows) == 16, "one bought for the machine that was lost, and none for the machines the pool let go"
+        assert [node.state for node in rows if node.state != "deleted"] == ["ready"] * 12
+
+    async def it_keeps_the_only_machine_that_is_up_while_the_others_are_booting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        computes, compute, nodes, reconciler, clock = await _opening(tmp_path, monkeypatch, ready=1, booting=14, lost=0)
+        standing = await _ids(nodes, compute, "ready")
+
+        await _resized(computes, compute, NodeBounds(initial=15, min=5, max=20))
+        for _ in range(5):
+            await reconciler.compute(compute)
+            clock.now += IDLE
+
+        assert await _ids(nodes, compute, "ready") == standing, "a machine still booting is not one to give a ready machine back for"
+        assert len(await nodes.of(compute)) == 15, "and nothing was bought: the fifteen it opened with are all there"
+
+    async def it_keeps_its_floor_when_the_machines_over_it_are_still_booting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        computes, compute, nodes, reconciler, clock = await _opening(tmp_path, monkeypatch, ready=12, booting=3, lost=0)
+        standing = await _ids(nodes, compute, "ready")
+
+        await _resized(computes, compute, NodeBounds(initial=15, min=12, max=15))
+        for _ in range(5):
+            await reconciler.compute(compute)
+            clock.now += IDLE
+
+        assert await _ids(nodes, compute, "ready") == standing
+        assert (await computes.get(compute)).status.state == "ready"
+
+    async def it_does_not_trade_idle_machines_for_the_ones_a_larger_opening_buys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        computes, compute, nodes, reconciler, clock = await _opening(tmp_path, monkeypatch, ready=15, booting=0, lost=0)
+        standing = await _ids(nodes, compute, "ready")
+
+        await _resized(computes, compute, NodeBounds(initial=18, min=12, max=20))
+        await reconciler.compute(compute)
+
+        assert await _ids(nodes, compute, "ready") == standing, "a pool that is growing gives nothing back"
+        assert len(await _ids(nodes, compute, "requested")) == 3
 
 
 def describe_a_node_running_another_image() -> None:
@@ -410,6 +475,47 @@ async def _reconciler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wake: Wak
     monkeypatch.setattr(machines, "resolve", nothing)
     reconciler = Reconciler(computes, GenerationStore(computes), nodes, TaskStore(computes, nodes, blobs, events), machines, events, wake or Wakeup())
     return computes, compute.id, nodes, reconciler
+
+
+async def _opening(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    ready: int,
+    booting: int,
+    lost: int,
+) -> tuple[ComputeStore, str, CountingNodes, Reconciler, "_Clock"]:
+    """A pool of fifteen that nothing was submitted to, its ready machines up for longer than the idle timeout."""
+    computes, compute, nodes, reconciler = await _reconciler(tmp_path, monkeypatch)
+    clock = _Clock()
+    monkeypatch.setattr("skyward.server.application.reconciler.monotonic", clock)
+    await _resized(computes, compute, NodeBounds(initial=15))
+    generation = (await computes.get(compute)).generation
+    states: tuple[NodeState, ...] = ("ready",) * ready + ("bootstrapping",) * (booting + lost)
+    opened = [await nodes.request(compute, generation) for _ in states]
+    for node, state in zip(opened, states, strict=True):
+        await nodes.observe(node.id, state)
+    await reconciler.compute(compute)
+    clock.now += IDLE
+    for node in opened[len(opened) - lost :]:
+        await nodes.observe(node.id, "lost")
+    return computes, compute, nodes, reconciler, clock
+
+
+async def _advance(nodes: NodeStore, compute: str) -> None:
+    """Every machine reaches where it was going: one on its way up is ready, one being given back is gone."""
+    for node in await nodes.of(compute):
+        match node.state:
+            case "requested" | "bootstrapping":
+                await nodes.observe(node.id, "ready")
+            case "deleting":
+                await nodes.observe(node.id, "deleted")
+            case _:
+                pass
+
+
+async def _ids(nodes: NodeStore, compute: str, state: NodeState) -> set[str]:
+    return {node.id for node in await nodes.of(compute) if node.state == state}
 
 
 async def _unlisted(*_: object) -> None:
