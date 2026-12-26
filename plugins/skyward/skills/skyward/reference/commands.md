@@ -18,7 +18,7 @@ Every command below accepts `--url` (daemon URL, overrides `SKYWARD_URL`; defaul
 | `sky stop REF` | Tear a compute down (alias of `compute delete`) |
 | `sky monitor [REF...] [--mode rich\|log] [-q]` | Watch computes from now on: one compute on a terminal as the live footer, anything else as a line per event on stdout (a state change, a line a node printed, a task's attempt ending), every compute when none is named. Named computes end the lines once all are deleted. `-q`/`--quiet` leaves out what the nodes print: changes of state and task endings only |
 | `sky app` | Watch every live compute on one screen, until `q` |
-| `sky mcp [--url URL]` | Serve the daemon as an MCP server on stdin and stdout; the plugin's `.mcp.json` starts it (`mcp` extra) |
+| `sky mcp [--url URL]` | Serve the daemon as an MCP server on stdin and stdout (`mcp` extra); the assistant's host starts it, registered as `skyward` |
 | `sky compute ssh REF [--node N] [--command CMD]` | Interactive shell on one machine, ready or still bootstrapping (`sky console` is the older name) |
 | `sky repl REF [--node N]` | Python REPL on the node's bootstrapped interpreter |
 
