@@ -102,7 +102,8 @@ class AWSProvider:
         ``~/.aws``, which is exactly what makes two AWS accounts in one process
         impossible.
         """
-        self._orders: dict[str, list[_Order]] = {}
+        self._orders: dict[tuple[str, str, str], list[_Order]] = {}
+        """The launches waiting out a window, by compute, region and instance type: a fleet buys one shape in one region."""
         self._buying: dict[str, asyncio.Lock] = {}
         self._bought: dict[str, tuple[str, float]] = {}
 
@@ -207,8 +208,8 @@ class AWSProvider:
 
         ``DescribeSpotPriceHistory`` with ``StartTime=now`` returns the price in
         force right now in each availability zone. We keep the minimum: the offer
-        is a region, and a caller who asks for spot in that region can be placed
-        in the AZ that quotes it.
+        is a region, and what a caller pays in it is at least this. The zone is the
+        fleet's to pick, and it may be a dearer one.
         """
         prices: dict[str, float] = {}
         now = datetime.now(UTC)
@@ -304,12 +305,12 @@ class AWSProvider:
 
         EC2 throttles ``RunInstances`` by the call and a pool opens by asking for all of
         its machines at once, so a launch is an order and not a request: it joins the
-        compute's queue, and the first to arrive waits ``launch_window`` for the rest and
-        buys the whole queue as one fleet. Every order gets its own answer — a machine,
-        or the fleet's reason for not covering it.
+        compute's queue for that instance, and the first to arrive waits ``launch_window``
+        for the rest and buys the whole queue as one fleet. Every order gets its own
+        answer — a machine, or the fleet's reason for not covering it.
         """
         order = _Order(node, market, asyncio.get_running_loop().create_future())
-        queue = self._orders.setdefault(binding["compute_id"], [])
+        queue = self._orders.setdefault(_shape(binding), [])
         queue.append(order)
         if len(queue) == 1:
             await self._fill(binding)
@@ -467,7 +468,7 @@ class AWSProvider:
         try:
             await asyncio.sleep(self._config.launch_window)
         finally:
-            orders = tuple(self._orders.pop(binding["compute_id"], ()))
+            orders = tuple(self._orders.pop(_shape(binding), ()))
 
         try:
             async with self._lock(binding), self._ec2(binding["region"]) as ec2:
@@ -697,6 +698,10 @@ class AWSProvider:
             return str(response["Parameter"]["Value"])
 
 
+def _shape(binding: Binding) -> tuple[str, str, str]:
+    return binding["compute_id"], binding["region"], binding["instance_type"]
+
+
 def _template(binding: Binding) -> RequestLaunchTemplateDataTypeDef:
     """The instance shape, minus what Fleet varies per subnet.
 
@@ -737,10 +742,17 @@ def _fleet(binding: Binding, market: Market, template_id: str, subnets: Mapping[
 
     ``MinTargetCapacity`` stays at one, so a zone that can sell part of the fleet
     sells that part rather than nothing.
+
+    The spot price is a zone's, and the one the offer was picked at is the cheapest
+    zone's half an hour ago at worst. ``MaxPrice`` is what holds the purchase to the
+    spec's ceiling in whichever zone sells it; EC2 also reclaims the machine if its
+    zone's price later passes it. On demand has one price, which the market checked.
     """
     spot = market == "spot"
+    most: float | None = binding.get("skyward_max_hourly_cost")
+    bound = {"MaxPrice": str(most)} if spot and most is not None else {}
     overrides = [
-        {"SubnetId": subnet, "InstanceType": binding["instance_type"], "ImageId": binding["image"]}
+        {"SubnetId": subnet, "InstanceType": binding["instance_type"], "ImageId": binding["image"], **bound}
         for subnet in subnets.values()
     ]
     return {

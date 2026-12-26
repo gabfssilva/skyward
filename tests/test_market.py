@@ -88,3 +88,32 @@ def describe_a_vram_floor() -> None:
         assert unknown.vram is None
         assert [offer.id for offer in await market.rank(asking(None, "nimbusx1"), Sizes(unknown))] == ["unknown"]  # type: ignore[arg-type]
         assert await market.rank(asking(16, "nimbusx1"), Sizes(unknown)) == ()  # type: ignore[arg-type]
+
+
+def describe_the_markets_of_an_offer() -> None:
+    offer = msgspec.structs.replace(OFFER, spot_price=0.31, on_demand_price=0.62)
+
+    def _within(*ceilings: float | None) -> ComputeSpec:
+        """A compute that would take ``offer`` under any of these ceilings, one spec each."""
+        wanted = Spec(provider=ProviderRef(kind=OFFER.kind, name=OFFER.provider_name), accelerator=OFFER.accelerator, accelerator_count=OFFER.accelerator_count)
+        return msgspec.structs.replace(asking(None), specs=tuple(msgspec.structs.replace(wanted, max_hourly_cost=ceiling) for ceiling in ceilings))
+
+    @pytest.mark.parametrize(
+        ("ceilings", "markets"),
+        [
+            ((None,), ("spot", "on_demand")),
+            ((0.62,), ("spot", "on_demand")),
+            ((0.4,), ("spot",)),
+            ((0.2,), ()),
+            ((0.2, 0.4), ("spot",)),
+            ((0.2, None), ("spot", "on_demand")),
+        ],
+    )
+    def are_the_ones_whose_price_some_spec_accepts(ceilings: tuple[float | None, ...], markets: tuple[str, ...]) -> None:
+        assert market.order(offer, _within(*ceilings)) == markets
+
+    def do_not_take_the_ceiling_of_a_spec_the_offer_does_not_fit() -> None:
+        ceiling = _within(0.4).specs[0]
+        spec = msgspec.structs.replace(asking(None), specs=(ceiling, msgspec.structs.replace(ceiling, max_hourly_cost=None, cpus=OFFER.cpus + 1)))
+
+        assert market.order(offer, spec) == ("spot",)

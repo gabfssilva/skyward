@@ -241,7 +241,7 @@ class Machines:
         failures: list[Exception] = []
 
         while True:
-            if bought := await self._buy(adapter, infrastructure, node, failures):
+            if bought := await self._buy(adapter, compute.spec, infrastructure, node, failures):
                 machine, sold = bought
                 return infrastructure, machine, sold
 
@@ -265,7 +265,7 @@ class Machines:
                         offer.region or "another region",
                     )
                     relocated = await self._relocate(adapter, compute, infrastructure, offer)
-                    if bought := await self._buy(adapter, relocated, node, failures):
+                    if bought := await self._buy(adapter, compute.spec, relocated, node, failures):
                         machine, sold = bought
                         await self._computes.bind(compute.id, relocated)
                         await self._abandon(adapter, infrastructure)
@@ -278,18 +278,28 @@ class Machines:
         raise ExceptionGroup(f"no market could place a {adapter.kind} machine", failures)
 
     async def _buy(
-        self, adapter: Provider, infrastructure: Infrastructure, node: str, failures: list[Exception]
+        self, adapter: Provider, spec: ComputeSpec, infrastructure: Infrastructure, node: str, failures: list[Exception]
     ) -> tuple[Machine, Market] | None:
-        """Try each market the binding allows, in order; the first that sells wins.
+        """Try each market the binding and the spec's ceiling allow, in order; the first that sells wins.
+
+        The price the offer was picked at is a quote, so the ceiling is handed over with
+        every launch, as ``skyward_max_hourly_cost``, for the adapter to hold its market
+        to. It is read off the spec here rather than kept in the binding, so that it
+        also bounds a compute bound before launches carried it.
 
         A launch that raises is the signal to try the next market. When none sell, the
         reasons are appended for the caller to raise as one and ``None`` says so, which
         is the caller's cue to look at another region. The market that sold comes back
         with the machine: it is what the machine is billed under, and the node records it.
         """
+        offer = infrastructure.offer
+        allowed = market.order(offer, spec) if offer else ()
+        binding = {**infrastructure.binding, "skyward_max_hourly_cost": market.ceiling(offer, spec) if offer else None}
         for option in infrastructure.markets:
+            if option not in allowed:
+                continue
             try:
-                machine = await adapter.launch(infrastructure.binding, option, node)
+                machine = await adapter.launch(binding, option, node)
             except Exception as failure:
                 logger.debug("{} refused a {} machine: {}", adapter.kind, option, failure)
                 failures.append(failure)
@@ -307,7 +317,7 @@ class Machines:
         if infrastructure.private_key is None:
             raise CapabilityMismatchError(f"{adapter.kind} cannot relocate a compute with no key")
 
-        markets = market.order(offer, compute.spec.allocation)
+        markets = market.order(offer, compute.spec)
         spec = _effective_spec(adapter, compute.spec, offer)
         binding = await adapter.initialize(compute.id, spec, offer, markets[0], public_key(infrastructure.private_key))
         return msgspec.structs.replace(
@@ -377,7 +387,7 @@ class Machines:
                 },
                 private_key=private,
                 authority=signing,
-                markets=market.order(offer, compute.spec.allocation),
+                markets=market.order(offer, compute.spec),
                 volumes=mount.phases,
             )
             if not await self._computes.bind(compute.id, infrastructure):

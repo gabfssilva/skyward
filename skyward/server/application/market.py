@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from skyward.server.persistence.offers import OfferCache
+from skyward.shared.accelerators import resolve
 from skyward.shared.errors import CapabilityMismatchError
 from skyward.shared.observability import logger
 from skyward.shared.schemas import Allocation, ComputeSpec, Market, Offer, Spec
@@ -87,22 +88,8 @@ async def _candidates(spec: ComputeSpec, offers: OfferCache) -> list[Buy]:
             max_price=None,
             refresh=False,
         )
-        fitting = [
-            offer for offer in page.items
-            if _accelerators(offer, wanted)
-            and (wanted.vram is None or (offer.vram is not None and offer.vram >= wanted.vram))
-            and (wanted.cpus is None or offer.cpus >= wanted.cpus)
-            and (wanted.memory_gb is None or offer.memory_gb >= wanted.memory_gb)
-            and (wanted.region is None or offer.region == wanted.region)
-            and (wanted.disk_gb is None or (offer.disk_gb is not None and offer.disk_gb >= wanted.disk_gb))
-            and (wanted.architecture is None or offer.architecture == wanted.architecture)
-        ]
-        buys = [
-            buy
-            for offer in fitting
-            for buy in _buys(offer, spec.allocation)
-            if wanted.max_hourly_cost is None or buy.price <= wanted.max_hourly_cost
-        ]
+        fitting = [offer for offer in page.items if _fits(offer, wanted)]
+        buys = [buy for offer in fitting for buy in _buys(offer, spec.allocation, wanted.max_hourly_cost)]
         logger.debug(
             "{}: {} offers on the shelf, {} fit the spec, {} ways to buy them",
             wanted.provider.kind,
@@ -131,6 +118,19 @@ def _because(spec: ComputeSpec) -> str:
     return " — it asks for a machine with no accelerator"
 
 
+def _fits(offer: Offer, wanted: Spec) -> bool:
+    """Whether the machine the offer sells clears everything the spec asks of one, its price aside."""
+    return (
+        _accelerators(offer, wanted)
+        and (wanted.vram is None or (offer.vram is not None and offer.vram >= wanted.vram))
+        and (wanted.cpus is None or offer.cpus >= wanted.cpus)
+        and (wanted.memory_gb is None or offer.memory_gb >= wanted.memory_gb)
+        and (wanted.region is None or offer.region == wanted.region)
+        and (wanted.disk_gb is None or (offer.disk_gb is not None and offer.disk_gb >= wanted.disk_gb))
+        and (wanted.architecture is None or offer.architecture == wanted.architecture)
+    )
+
+
 def _accelerators(offer: Offer, wanted: Spec) -> bool:
     """Whether the offer carries the accelerators the spec asked for, including none of them.
 
@@ -147,23 +147,44 @@ def _accelerators(offer: Offer, wanted: Spec) -> bool:
     return offer.accelerator_count == wanted.accelerator_count
 
 
-def order(offer: Offer, allocation: Allocation) -> tuple[Market, ...]:
+def ceiling(offer: Offer, spec: ComputeSpec) -> float | None:
+    """The most an hour of this offer's machine may cost, or ``None`` when nothing bounds it.
+
+    The specs are alternatives, so the bound is the loosest among those the offer
+    satisfies. The offer's own price is not consulted: on a spot market it is a
+    quote, and this is what the machine may be bought at whatever the quote said.
+    """
+    ceilings = [
+        wanted.max_hourly_cost
+        for wanted in spec.specs
+        if offer.kind == wanted.provider.kind
+        and wanted.provider.name in (None, offer.provider_name, offer.provider_id)
+        and (wanted.accelerator is None or offer.accelerator == resolve(wanted.accelerator)[0])
+        and _fits(offer, wanted)
+    ]
+    bounded = [most for most in ceilings if most is not None]
+    return max(bounded) if len(bounded) == len(ceilings) and bounded else None
+
+
+def order(offer: Offer, spec: ComputeSpec) -> tuple[Market, ...]:
     """The markets to try for this offer, in the order to try them.
 
     A liquid decision, not a frozen one: ``spot_if_available`` leads with spot and
     keeps on-demand as the fallback for the node whose spot launch is refused,
     ``cheapest`` leads with whichever is cheaper. The single-market allocations
-    yield their one market. Empty only if the offer carries no price the allocation
-    can buy — the same emptiness :func:`pick` raises on.
+    yield their one market. A market priced above :func:`ceiling` is not a fallback:
+    a spot launch refused for its price would otherwise be bought on demand for more.
+    Empty only if the offer carries no price the allocation can buy — the same
+    emptiness :func:`pick` raises on.
     """
-    buys = _buys(offer, allocation)
-    if allocation == "cheapest":
+    buys = _buys(offer, spec.allocation, ceiling(offer, spec))
+    if spec.allocation == "cheapest":
         buys = sorted(buys, key=lambda buy: buy.price)
     return tuple(buy.market for buy in buys)
 
 
-def _buys(offer: Offer, allocation: Allocation) -> list[Buy]:
-    """What the allocation allows this offer to be bought as, if anything.
+def _buys(offer: Offer, allocation: Allocation, most: float | None) -> list[Buy]:
+    """What the allocation allows this offer to be bought as for at most ``most`` an hour, if anything.
 
     An offer with no spot price is not a spot offer, and asking for spot excludes
     it rather than silently buying it on demand — the price the pool was chosen on
@@ -174,11 +195,12 @@ def _buys(offer: Offer, allocation: Allocation) -> list[Buy]:
 
     match allocation:
         case "spot":
-            return [buy for buy in (spot,) if buy]
+            sold = (spot,)
         case "on_demand":
-            return [buy for buy in (on_demand,) if buy]
+            sold = (on_demand,)
         case "spot_if_available" | "cheapest":
-            return [buy for buy in (spot, on_demand) if buy]
+            sold = (spot, on_demand)
+    return [buy for buy in sold if buy and (most is None or buy.price <= most)]
 
 
 def _cheapest(buys: list[Buy], allocation: Allocation) -> Buy:
