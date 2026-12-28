@@ -16,13 +16,15 @@ A feature that is *about* the pool — an image, a plugin, an elastic range, an
 attachment — asks :func:`compute` for its own and pays for it.
 """
 
+import asyncio
 import json
 import socket
 import subprocess
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -38,12 +40,18 @@ import skyward as sky
 from skyward.api.v1 import ComputeResource, NodeResource
 from skyward.core.client import Client
 from skyward.server.application.mock import SPEC
+from skyward.server.application.node import Node as Machinery
+from skyward.server.application.runtimes import Runtime
+from skyward.server.application.source import Source
+from skyward.server.application.ssh import SshChannel, SshUnavailableError
 from skyward.server.persistence.computes import ComputeStore
 from skyward.server.persistence.db import connect
 from skyward.server.persistence.events import EventStore
 from skyward.server.persistence.nodes import NodeStore
+from skyward.shared.frames import Done, Unknown
 from skyward.shared.observability import LogFile, logger
-from skyward.shared.schemas import Compute, ComputeCreate, PluginRef
+from skyward.shared.provider import Machine
+from skyward.shared.schemas import Compute, ComputeCreate, Image, PluginRef
 from skyward.worker import worker
 
 PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -232,6 +240,185 @@ async def hosting() -> AsyncIterator[casty.ActorSystem]:
 def execution(system: casty.ActorSystem, id: str) -> casty.Ref[worker.ExecutionMessage]:
     """The key one attempt lives at, on that node."""
     return system.ref(worker.execution, id, at=system.node)
+
+
+class Link(SshChannel):
+    """An SSH link to a machine nobody dials: up from the start, down while it is dropped, gone once closed."""
+
+    def __init__(self) -> None:
+        super().__init__("127.0.0.1")
+        self._up.set()
+
+    @property
+    def connected(self) -> bool:
+        return self._up.is_set() and not self.closed
+
+    async def ready(self) -> None:
+        await self._up.wait()
+        if self.closed:
+            raise SshUnavailableError("channel closed")
+
+    def drop(self) -> None:
+        self._up.clear()
+
+    def restore(self) -> None:
+        self._up.set()
+
+
+class Workers:
+    """The workers of a standalone compute, each behind the tunnel to its node, and the casty clients that dial them.
+
+    The clients behave as casty's do where it matters to whoever dials: entering one
+    waits for its worker, stopping one that never started raises, one that was stopped
+    refuses whatever is asked through it afterwards, and an ask already on its way is
+    unavailable.
+    """
+
+    def __init__(self) -> None:
+        self.links: dict[str, Link] = {}
+        self.dials: list[str] = []
+        """The node each dial went to, in order. An address that is no node's tunnel is recorded as it is."""
+        self.clients: list[WorkerClient] = []
+        self.runs: list[tuple[str, str]] = []
+        """Every handing over a worker took, as (node, execution)."""
+        self.asked: list[tuple[str, str]] = []
+        """Every wait for an outcome a worker took, as (node, execution)."""
+        self.stuck: set[str] = set()
+        """Nodes whose worker never answers a dial."""
+        self.landing: set[str] = set()
+        """Nodes whose handshake is done, and whose dial is cancelled before it hears so."""
+        self.missing: Counter[str] = Counter()
+        """How many more dials of a node find a view its worker is not in."""
+        self.running: set[str] = set()
+        """Nodes whose worker has not finished what it was handed."""
+        self.expiring: set[int] = set()
+        """Which dials end at their deadline, by their place in :attr:`dials`, the first being 0."""
+        self.latency = 0.0
+        self.closing = 0.0
+        """How long a client takes to stop."""
+        self.dialling = 0
+        self.peak = 0
+        """The most dials that were in flight at once."""
+        self._tunnels: dict[str, str] = {}
+
+    def join(self, runtime: Runtime, node_id: str) -> None:
+        """Put one ready node, with its worker up, into a runtime."""
+        index = len(self.links)
+        node = machinery(f"10.0.0.{index + 1}", tunnel=40000 + index)
+        self.links[node_id] = node._ssh = Link()
+        self._tunnels[f"127.0.0.1:{node.tunnel}"] = node_id
+        runtime.track(node_id, node)
+
+    def client(self, *, seeds: tuple[str, ...], address_map: Callable[[str], str], **_: object) -> "WorkerClient":
+        """What stands in for ``casty.Client``."""
+        dialled = address_map(seeds[0])
+        self.clients.append(WorkerClient(self, seeds[0], self._tunnels.get(dialled, dialled)))
+        return self.clients[-1]
+
+    def linked(self, node_id: str) -> bool:
+        return self.links[node_id].connected
+
+
+class WorkerClient:
+    """A client of one standalone worker."""
+
+    def __init__(self, workers: Workers, seed: str, node_id: str) -> None:
+        self._workers, self._seed, self.node_id = workers, seed, node_id
+        self._sees = True
+        self.started = False
+        self.stopped = False
+        """Refusing everything, which casty's does as soon as it is told to stop."""
+        self.gone = False
+        """Done stopping, with nothing of it left running."""
+
+    async def __aenter__(self) -> "WorkerClient":
+        workers = self._workers
+        workers.dials.append(self.node_id)
+        if len(workers.dials) - 1 in workers.expiring:
+            raise TimeoutError
+        workers.dialling += 1
+        workers.peak = max(workers.peak, workers.dialling)
+        try:
+            self.started = self.node_id in workers.landing
+            if self.started or self.node_id in workers.stuck or self.node_id not in workers.links:
+                await asyncio.Event().wait()
+            await asyncio.sleep(workers.latency)
+        finally:
+            workers.dialling -= 1
+        self._sees = workers.missing[self.node_id] == 0
+        workers.missing[self.node_id] -= not self._sees
+        self.started = True
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        if not self.started:
+            raise RuntimeError("the system has not started")
+        self.stopped = True
+        await asyncio.sleep(self._workers.closing)
+        self.gone = True
+
+    def refuse_stopped(self) -> None:
+        if self.stopped:
+            raise RuntimeError("the system has stopped")
+
+    @property
+    def members(self) -> tuple[casty.Member, ...]:
+        self.refuse_stopped()
+        member = casty.Member(node=casty.NodeId(address=self._seed, incarnation=uuid.uuid4()), status="alive", types=frozenset())
+        return (member,) if self._sees else ()
+
+    def ref(self, _: object, key: str, *, at: casty.Member) -> "WorkerKey":
+        self.refuse_stopped()
+        return WorkerKey(self._workers, self, key)
+
+
+class WorkerKey:
+    """One attempt's key on a standalone worker, as one client reaches it."""
+
+    def __init__(self, workers: Workers, client: WorkerClient, id: str) -> None:
+        self._workers, self._client, self._id = workers, client, id
+
+    async def ask(self, message: worker.ExecutionMessage) -> bytes | None:
+        node_id = self._client.node_id
+        self._client.refuse_stopped()
+        self._deliver()
+        match message:
+            case worker.Run():
+                self._workers.runs.append((node_id, self._id))
+                return None
+            case worker.Result():
+                self._workers.asked.append((node_id, self._id))
+                while node_id in self._workers.running:
+                    await asyncio.sleep(0.005)
+                    self._deliver()
+                return worker.encode(Done(value=b"42") if (node_id, self._id) in self._workers.runs else Unknown())
+            case _:
+                return None
+
+    def _deliver(self) -> None:
+        if self._client.stopped or not self._workers.linked(self._client.node_id):
+            raise casty.Unavailable("the link dropped")
+
+
+def machinery(address: str, tunnel: int | None = None) -> Machinery:
+    """What the daemon holds of one machine, with nothing behind it."""
+
+    async def quiet(*_: object) -> None:
+        pass
+
+    node = Machinery(
+        Machine(id=f"m-{address}", state="running", host=address, private_host=address),
+        compute="cmp_test",
+        private_key="key",
+        image=Image(),
+        source=Source(arguments=("skyward",)),
+        listener=lambda *_: None,
+        output=quiet,
+        sample=quiet,
+        phase=quiet,
+    )
+    node.tunnel = tunnel
+    return node
 
 
 @contextmanager

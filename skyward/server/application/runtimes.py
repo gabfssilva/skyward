@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import shlex
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from shutil import rmtree
 from tempfile import mkdtemp
@@ -70,6 +70,33 @@ Joining a formed cluster is the slow side of membership — measured at over a m
 RunPod — but this is not that wait: by the time anything asks for a member, the node has
 answered the daemon, and a worker that answers is a worker that joined.
 """
+
+STOPPED = "the system has stopped"
+"""What casty says, in a bare ``RuntimeError``, to whoever uses a client after it was stopped."""
+
+
+class ClientStoppedError(casty.Unavailable):
+    """The client was stopped before it was used, so nothing was sent through it.
+
+    A client is shared, and whoever dials again stops it under everybody else holding
+    it. An ask already on its way then dies as ``casty.Unavailable``, and may have
+    arrived; this one never left.
+    """
+
+
+UNREACHED = (casty.Unavailable, TimeoutError, ComputeNotConnectedError, SshUnavailableError)
+"""What asking a worker raises when the worker was not reached, or its answer was not."""
+
+
+@contextmanager
+def stopped_as_unavailable() -> Iterator[None]:
+    """Raise casty's ``RuntimeError`` for a stopped client as :class:`ClientStoppedError`, and leave every other one alone."""
+    try:
+        yield
+    except RuntimeError as exc:
+        if exc.args != (STOPPED,):
+            raise
+        raise ClientStoppedError(STOPPED) from exc
 
 
 def keypair() -> tuple[str, str]:
@@ -151,9 +178,15 @@ class Runtime:
         self._tunnels: dict[str, str] = {}
         self._tls: casty.TLS | None = None
         self._directory: Path | None = None
-        self._connecting = asyncio.Lock()
+        self._dialling: dict[str | None, asyncio.Task[casty.Client]] = {}
+        """The dial in flight for each client, by the key it will be held under in ``_systems``.
+
+        One per client and not one per compute: on a standalone compute a node nobody
+        can reach spends the whole of :data:`DIAL`, and the others must not wait for it."""
         self._cursor = 0
         """Where the next forwarded connection lands in the round-robin."""
+        self._closed = False
+        """Whether :meth:`close` was called, after which nothing is dialled."""
 
     def track(self, node_id: str, node: Node) -> None:
         self.nodes[node_id] = node
@@ -258,8 +291,12 @@ class Runtime:
         The node stays in the map, closed. It is what tells :meth:`Connector.connect`
         this machine is already in hand — dropping it would let a ``node.connect`` in
         flight from when the node was alive re-adopt a machine that is on its way out.
-        Its tunnel is cleared so the live cluster stops routing to it at once.
+        Its tunnel is cleared so the live cluster stops routing to it at once. A dial
+        still looking for a standalone node's worker is cancelled: nothing else would
+        end it before its deadline.
         """
+        if not self.cluster and (dial := self._dialling.get(node_id)):
+            dial.cancel()
         if node := self.nodes.get(node_id):
             logger.bind(compute_id=self.compute, node_id=node_id).debug("letting go of the connection")
             await node.close()
@@ -267,6 +304,10 @@ class Runtime:
             self._refresh()
         if not self.cluster and (system := self._systems.pop(node_id, None)):
             await system.__aexit__(None, None, None)
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     @property
     def ready(self) -> tuple[str, ...]:
@@ -304,41 +345,45 @@ class Runtime:
         it. The dict is live — a node that becomes ready after the client
         connected is reachable through the same map, and casty asks the map on every
         dial, so a tunnel that comes back on another port is followed.
+
+        Whoever needs a client that is being dialled waits on that one dial, and a
+        waiter that gives up does not take it from the rest. On a standalone compute a
+        node that was let go of raises :class:`SshUnavailableError`, whether it went
+        before the dial or during it, and so does any compute whose runtime was closed.
         """
-        if not self.cluster and node_id is None:
-            raise ValueError("a standalone runtime needs the node whose worker it should reach")
+        self._refuse_gone(node_id)
         if self.cluster:
             key = None
-            seeds = [self.nodes[ready].seed for ready in self.ready]
+            seeds = tuple(self.nodes[ready].seed for ready in self.ready)
             if len(set(seeds)) != len(seeds):
                 raise RuntimeError(f"compute {self.compute} has nodes sharing an address — a cluster cannot tell their workers apart")
         else:
             if node_id is None:
                 raise ValueError("a standalone runtime needs the node whose worker it should reach")
             key = node_id
-            seeds = [self.nodes[node_id].seed]
-
-        async with self._connecting:
-            if key not in self._systems:
-                if not seeds:
-                    raise RuntimeError(f"compute {self.compute} has no ready node to connect to")
-
-                logger.bind(compute_id=self.compute).debug("dialling the workers through {} seed(s)", len(seeds))
-                self._refresh()
-                client = casty.Client(
-                    seeds=tuple(seeds),
-                    name=self.compute,
-                    tls=self._material(),
-                    compression=worker.COMPRESSION,
-                    address_map=self.address_map(key),
-                    limits=worker.LIMITS,
-                    runtime=self._transport,
-                )
-                async with asyncio.timeout(DIAL):
-                    self._systems[key] = await client.__aenter__()
+            seeds = (self.nodes[node_id].seed,)
 
         self._refresh()
-        return self._systems[key]
+        if key in self._systems:
+            return self._systems[key]
+        if not seeds:
+            raise RuntimeError(f"compute {self.compute} has no ready node to connect to")
+
+        def forget(done: asyncio.Task[casty.Client]) -> None:
+            self._dialling.pop(key, None)
+            if not done.cancelled():
+                done.exception()
+
+        if key not in self._dialling:
+            self._dialling[key] = asyncio.create_task(self._dial(key, seeds))
+            self._dialling[key].add_done_callback(forget)
+
+        dial = self._dialling[key]
+        await asyncio.wait((dial,))
+        if dial.cancelled():
+            raise SshUnavailableError(f"compute {self.compute} let go of {node_id or 'its workers'} while it was being dialled")
+        self._refuse_gone(node_id)
+        return dial.result()
 
     def address_map(self, node_id: str | None) -> Callable[[str], str]:
         """How one client turns an advertised address into something it can dial.
@@ -368,13 +413,23 @@ class Runtime:
         restart anybody — that is the point of a resize. So the new world is pushed
         to the nodes that were already here, and only when it actually changed: a
         node that has just come up was started with it.
+
+        Offered on every tick, so a node whose link is down is left to a later one, and
+        so is one that could not be reached: its peers stay as they were, which is what
+        offers it again.
         """
         node = self.nodes.get(node_id)
-        if node is None or node.peers == peers or node_id not in self.ready:
+        if node is None or not node.held or node.peers == peers or node_id not in self.reachable:
             return
 
-        logger.bind(compute_id=self.compute, node_id=node_id).debug("telling the worker the world is now {} nodes", len(peers))
-        await (await self.control(node_id)).ask(worker.Topology(peers))
+        log = logger.bind(compute_id=self.compute, node_id=node_id)
+        log.debug("telling the worker the world is now {} nodes", len(peers))
+        try:
+            with stopped_as_unavailable():
+                await (await self.control(node_id)).ask(worker.Topology(peers))
+        except UNREACHED as exc:
+            log.debug("the worker was not told; the next pass tells it again: {}", exc)
+            return
         node.peers = peers
 
     async def refresh(self, node_id: str, image: Image, user_code: bytes | None, applied: str) -> None:
@@ -402,53 +457,28 @@ class Runtime:
             return
 
         try:
-            await (await self.control(node_id)).ask(worker.Shutdown())
-        except (casty.Unavailable, TimeoutError, ComputeNotConnectedError) as exc:
+            with stopped_as_unavailable():
+                await (await self.control(node_id)).ask(worker.Shutdown())
+        except UNREACHED as exc:
             logger.bind(compute_id=self.compute, node_id=node_id).warning("the worker did not answer the shutdown: {}", exc)
 
-        if self.cluster and len(self.ready) == 1:
-            await self._redial(node_id)
+        if self.cluster and len(self.ready) == 1 and (system := self._systems.get(None)):
+            await self._redial(node_id, system)
 
     async def execution(self, node_id: str, execution_id: str) -> casty.Ref[worker.ExecutionMessage]:
         """The key one attempt lives at, on the worker of the node it was placed on."""
-        system = await self.system(node_id)
-        return system.ref(worker.execution, execution_id, at=await self.member(node_id))
+        system, member = await self._reach(node_id)
+        return system.ref(worker.execution, execution_id, at=member)
 
     async def control(self, node_id: str) -> casty.Ref[worker.ControlMessage]:
         """The key the questions about one node go to."""
-        system = await self.system(node_id)
-        return system.ref(worker.control, worker.CONTROL, at=await self.member(node_id))
+        system, member = await self._reach(node_id)
+        return system.ref(worker.control, worker.CONTROL, at=member)
 
     async def member(self, node_id: str) -> casty.Member:
-        """The cluster member that is one node's worker.
-
-        A worker started a moment ago is not in the client's view the instant it is
-        asked for, so the wait is ordinary. A worker that never arrives in it is not:
-        this client joined through whichever nodes were ready when it was built, and
-        one that cannot see a worker the daemon has watched come up may be looking at
-        a cluster that worker is not in — which is not something waiting longer fixes.
-
-        So a miss is answered with another dial, and with exactly one per node: dropping
-        the client takes every ask riding it down with it, which the dispatcher
-        recovers from and does not enjoy, and a worker that is simply dead would
-        otherwise cost the compute a dial on every attempt placed on it.
-        """
-        seed = self.nodes[node_id].seed
-        if found := await self._seen(node_id, seed):
-            self._absent.discard(node_id)
-            return found
-
-        if node_id in self._absent:
-            raise ComputeNotConnectedError(f"the worker at {seed} is in no cluster this daemon can dial", compute=self.compute)
-
-        logger.bind(compute_id=self.compute, node_id=node_id).warning("the worker at {} is in no cluster this client can see; dialling again", seed)
-        await self._redial(node_id)
-        self._absent.add(node_id)
-        if found := await self._seen(node_id, seed):
-            self._absent.discard(node_id)
-            return found
-
-        raise ComputeNotConnectedError(f"the worker at {seed} is in no cluster this daemon can dial", compute=self.compute)
+        """The cluster member that is one node's worker."""
+        _, member = await self._reach(node_id)
+        return member
 
     async def linked(self, node_id: str) -> None:
         """Until the SSH link to one node is up, which it may already be.
@@ -603,12 +633,27 @@ class Runtime:
         return self.nodes[node_id]._ssh.get(path)
 
     async def close(self) -> None:
-        for system in self._systems.values():
-            await system.__aexit__(None, None, None)
-        self._systems.clear()
+        """Let go of every client and every machine, for good.
 
-        for node in self.nodes.values():
-            await node.close()
+        Nothing is dialled once this begins: a client built while the ones before it
+        are being stopped would be left running with nobody to stop it.
+        """
+        self._closed = True
+        dials = tuple(self._dialling.values())
+        for dial in dials:
+            dial.cancel()
+        if dials:
+            await asyncio.wait(dials)
+
+        systems = tuple(self._systems.values())
+        self._systems.clear()
+        outcomes = (
+            *await asyncio.gather(*(_stop(system) for system in systems), return_exceptions=True),
+            *await asyncio.gather(*(node.close() for node in self.nodes.values()), return_exceptions=True),
+        )
+        for failure in outcomes:
+            if failure is not None:
+                logger.bind(compute_id=self.compute).warning("a connection did not close cleanly: {!r}", failure)
         self.nodes.clear()
 
         if self._directory is not None:
@@ -640,36 +685,142 @@ class Runtime:
 
         return self._tls
 
-    async def _seen(self, node_id: str, seed: str) -> casty.Member | None:
+    def _refuse_gone(self, node_id: str | None) -> None:
+        """Refuse everything once this runtime is closed, and a standalone node this daemon no longer has a way to.
+
+        Without its tunnel the address map answers with the address the worker
+        advertises, which this daemon cannot route to: a dial there only ends at its
+        deadline. A cluster's client is not one node's, so no node is refused there.
+        """
+        if self._closed:
+            raise SshUnavailableError(f"compute {self.compute} was let go of")
+        if self.cluster or node_id is None:
+            return
+        self._refuse_node_gone(node_id)
+
+    def _refuse_node_gone(self, node_id: str) -> None:
+        """Refuse a node this daemon no longer has a way to, in either mode."""
+        if self._closed:
+            raise SshUnavailableError(f"compute {self.compute} was let go of")
+        node = self.nodes.get(node_id)
+        if node is None or not node.held or node.tunnel is None:
+            raise SshUnavailableError(f"compute {self.compute} holds no link to node {node_id}")
+
+    async def _dial(self, key: str | None, seeds: tuple[str, ...]) -> casty.Client:
+        """Build one client and hold it, or leave nothing of it behind.
+
+        A dial interrupted as its handshake lands leaves a client that is running, and
+        that nobody holds, and so does one that lands after what it was for is gone. It
+        is stopped behind a shield, because the node being let go of and then the compute
+        cancel the same dial twice.
+        """
+        self._refuse_gone(key)
+        log = logger.bind(compute_id=self.compute) if key is None else logger.bind(compute_id=self.compute, node_id=key)
+        log.debug("dialling the workers through {} seed(s)", len(seeds))
+        client = casty.Client(
+            seeds=seeds,
+            name=self.compute,
+            tls=self._material(),
+            compression=worker.COMPRESSION,
+            address_map=self.address_map(key),
+            limits=worker.LIMITS,
+            runtime=self._transport,
+        )
+        try:
+            async with asyncio.timeout(DIAL):
+                await client.__aenter__()
+            self._refuse_gone(key)
+        except BaseException:
+            await asyncio.shield(_stop(client))
+            raise
+        self._systems[key] = client
+        return client
+
+    async def _reach(self, node_id: str) -> tuple[casty.Client, casty.Member]:
+        """The client that sees one node's worker, and the member that worker is in it.
+
+        A worker started a moment ago is not in the client's view the instant it is
+        asked for, so the wait is ordinary. A worker that never arrives in it is not:
+        this client joined through whichever nodes were ready when it was built, and
+        one that cannot see a worker the daemon has watched come up may be looking at
+        a cluster that worker is not in — which is not something waiting longer fixes.
+
+        So a miss is answered with another dial, and with exactly one per node: dropping
+        the client takes every ask riding it down with it, which the dispatcher
+        recovers from and does not enjoy, and a worker that is simply dead would
+        otherwise cost the compute a dial on every attempt placed on it. The one is spent
+        when the new client misses the worker too: a dial that ended at its deadline said
+        nothing about whether the worker is in the cluster.
+
+        The two are answered together because that dial replaces the client: a member
+        found in the new one is addressed through the new one.
+        """
+        self._refuse_node_gone(node_id)
+        system = await self.system(node_id)
+        seed = self.nodes[node_id].seed
+        if found := await self._seen(system, node_id, seed):
+            self._absent.discard(node_id)
+            return system, found
+
+        if node_id in self._absent:
+            raise ComputeNotConnectedError(f"the worker at {seed} is in no cluster this daemon can dial", compute=self.compute)
+
+        self._refuse_node_gone(node_id)
+        logger.bind(compute_id=self.compute, node_id=node_id).warning("the worker at {} is in no cluster this client can see; dialling again", seed)
+        await self._redial(node_id, system)
+        system = await self.system(node_id)
+        if found := await self._seen(system, node_id, seed):
+            self._absent.discard(node_id)
+            return system, found
+
+        self._absent.add(node_id)
+        raise ComputeNotConnectedError(f"the worker at {seed} is in no cluster this daemon can dial", compute=self.compute)
+
+    async def _seen(self, system: casty.Client, node_id: str, seed: str) -> casty.Member | None:
         """The member advertising that address, once it is up in the view or never.
 
         Up is ``alive`` or ``suspect``, which is what casty routes to: a worker whose
         heartbeats are late is still the one holding its attempts, and one ``dead`` or
         ``leaving`` is somewhere to send nothing.
+
+        Raises :class:`ClientStoppedError` when somebody else dials again meanwhile: the
+        view being watched is over, which is not a miss in the one that replaced it.
         """
-        system = await self.system(node_id)
         try:
-            async with asyncio.timeout(MEMBERSHIP):
-                while True:
-                    if found := next((member for member in system.members if member.node.address == seed and member.status in UP), None):
-                        return found
-                    await asyncio.sleep(0.2)
+            with stopped_as_unavailable():
+                async with asyncio.timeout(MEMBERSHIP):
+                    while True:
+                        self._refuse_node_gone(node_id)
+                        if found := next((member for member in system.members if member.node.address == seed and member.status in UP), None):
+                            return found
+                        await asyncio.sleep(0.2)
         except TimeoutError:
             return None
 
-    async def _redial(self, node_id: str) -> None:
-        """Drop the client so the next call builds one from every node that is ready now.
+    async def _redial(self, node_id: str, stale: casty.Client) -> None:
+        """Drop ``stale`` so the next call builds a client from every node that is ready now.
+
+        Several callers can miss on one client, and each asks for it to be replaced.
+        Whoever comes after it was finds another in its place, and leaves that one alone.
 
         The asks riding it die with it, which is the price of the dial and not a loss:
         a worker keeps its outcomes by execution id, and the dispatcher waits on them
         again the way it does for any dropped link. The client that replaces it owes
         nobody a dial — what was missing from the last one is a question about a
-        cluster this daemon is no longer in.
+        cluster this daemon is no longer in. A standalone node's client is its own, and
+        so is what was missing from it.
         """
-        self._absent.clear()
-        if system := self._systems.pop(None if self.cluster else node_id, None):
-            with suppress(Exception):
-                await system.__aexit__(None, None, None)
+        key = None if self.cluster else node_id
+        if self._systems.get(key) is not stale:
+            return
+
+        del self._systems[key]
+        if self.cluster:
+            self._absent.clear()
+        else:
+            self._absent.discard(node_id)
+        with suppress(Exception):
+            await asyncio.shield(_stop(stale))
 
     def _refresh(self) -> None:
         self._tunnels = {
@@ -677,6 +828,12 @@ class Runtime:
             for node in self.nodes.values()
             if node.tunnel
         }
+
+
+async def _stop(client: casty.Client) -> None:
+    """Stop a client, or do nothing to one that never started, which casty raises ``RuntimeError`` for."""
+    with suppress(RuntimeError):
+        await client.__aexit__(None, None, None)
 
 
 class Runtimes:
@@ -743,6 +900,8 @@ class Runtimes:
         and is not going to.
         """
         source = await runtime.source()
+        if runtime.closed:
+            return
         node = Node(
             machine,
             compute=runtime.compute,

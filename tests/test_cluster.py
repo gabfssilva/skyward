@@ -22,9 +22,8 @@ import pytest
 import skyward.server.application.runtimes as runtimes_module
 from skyward.server.application.connector import Connector, _peers, _seeds
 from skyward.server.application.mock import OFFER, SPEC
-from skyward.server.application.node import Node as Machinery
 from skyward.server.application.runtimes import Runtime, Runtimes
-from skyward.server.application.source import Source
+from skyward.server.application.ssh import SshUnavailableError
 from skyward.server.persistence.computes import ComputeStore, Infrastructure
 from skyward.server.persistence.db import connect as database
 from skyward.server.persistence.events import EventStore
@@ -32,8 +31,9 @@ from skyward.server.persistence.functions import BlobStore
 from skyward.server.persistence.nodes import NodeStore
 from skyward.shared.errors import ComputeNotConnectedError
 from skyward.shared.provider import Machine
-from skyward.shared.schemas import ComputeCreate, Image, Node, NodeState
+from skyward.shared.schemas import ComputeCreate, Node, NodeState
 from skyward.worker import worker
+from tests.conftest import Workers, machinery
 
 pytestmark = pytest.mark.local
 
@@ -76,7 +76,7 @@ def describe_which_node_opens_the_cluster() -> None:
 
     def it_is_nobody_once_a_worker_is_up_to_knock_on() -> None:
         runtime = _runtime()
-        runtime.track("nod_2", _machinery("10.0.0.3", tunnel=40000))
+        runtime.track("nod_2", machinery("10.0.0.3", tunnel=40000))
 
         assert not runtime.opens("nod_0", formed=False)
 
@@ -217,6 +217,304 @@ def describe_a_client_that_dialled_the_wrong_cluster() -> None:
 
         assert len(dialled) == 2, "one dial to find out, and none after that"
 
+    async def it_does_not_redial_the_shared_client_when_a_detached_node_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, dialled = await _dialling(monkeypatch, ("10.0.0.1",), ("10.0.0.1",))
+        monkeypatch.setattr(runtimes_module, "MEMBERSHIP", 5.0)
+        waiting = asyncio.create_task(runtime.member("nod_1"))
+        await asyncio.sleep(0.02)
+
+        async with asyncio.timeout(0.5):
+            await runtime.detach("nod_1")
+            with pytest.raises(SshUnavailableError):
+                await waiting
+
+        assert len(dialled) == 1
+        assert not dialled[0].closed
+
+
+def describe_a_compute_whose_workers_are_each_dialled_alone() -> None:
+    async def it_reaches_a_worker_while_another_node_s_never_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, workers = _standalone(monkeypatch, "nod_old", "nod_new")
+        workers.stuck.add("nod_old")
+        stuck = asyncio.create_task(runtime.member("nod_old"))
+        await _dialled(workers, "nod_old")
+
+        async with asyncio.timeout(0.5):
+            await runtime.member("nod_new")
+
+        assert not stuck.done()
+        await runtime.close()
+
+    async def it_dials_once_for_everybody_who_needs_the_same_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, workers = _standalone(monkeypatch, "nod_0")
+        workers.latency = 0.05
+
+        clients = await asyncio.gather(*(runtime.system("nod_0") for _ in range(5)))
+
+        assert workers.dials == ["nod_0"]
+        assert len(set(map(id, clients))) == 1
+
+    async def it_goes_on_dialling_for_the_others_when_one_who_waited_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, workers = _standalone(monkeypatch, "nod_0")
+        workers.latency = 0.1
+        first, second = (asyncio.create_task(runtime.system("nod_0")) for _ in range(2))
+        await _dialled(workers, "nod_0")
+
+        first.cancel()
+        await second
+
+        assert first.cancelled()
+        assert workers.dials == ["nod_0"]
+
+    async def it_asks_for_the_client_once_to_address_an_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, _ = _standalone(monkeypatch, "nod_0")
+        dialling, asked = runtime.system, list[str | None]()
+
+        async def system(node_id: str | None = None) -> casty.Client:
+            asked.append(node_id)
+            return await dialling(node_id)
+
+        monkeypatch.setattr(runtime, "system", system)
+
+        await runtime.execution("nod_0", "exe_1")
+
+        assert asked == ["nod_0"]
+
+    async def it_addresses_an_attempt_through_the_client_that_found_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+        """The dial that answers a miss drops the client before it, and an ask through that one goes nowhere."""
+        runtime, workers = _standalone(monkeypatch, "nod_0")
+        workers.missing["nod_0"] = 1
+
+        attempt = await runtime.execution("nod_0", "exe_1")
+        await attempt.ask(worker.Run(b"", b""))
+
+        assert [client.stopped for client in workers.clients] == [True, False]
+        assert workers.runs == [("nod_0", "exe_1")]
+
+    async def it_forgets_only_the_node_it_dials_again(monkeypatch: pytest.MonkeyPatch) -> None:
+        """A node already dialled again over is not owed another dial because a different node was."""
+        runtime, workers = _standalone(monkeypatch, "nod_a", "nod_b")
+        workers.missing.update({"nod_a": 9, "nod_b": 9})
+
+        for node_id in ("nod_b", "nod_a", "nod_b"):
+            with pytest.raises(ComputeNotConnectedError):
+                await runtime.member(node_id)
+
+        assert workers.dials == ["nod_b", "nod_b", "nod_a", "nod_a"]
+
+    async def it_replaces_a_client_once_for_everybody_who_missed_on_it(monkeypatch: pytest.MonkeyPatch) -> None:
+        """The second to miss does so after the first has the new client, which every ask since then is riding."""
+        runtime, workers = _standalone(monkeypatch, "nod_0")
+        monkeypatch.setattr(runtimes_module, "MEMBERSHIP", 0.1)
+        workers.missing["nod_0"] = 1
+
+        first = asyncio.create_task(runtime.member("nod_0"))
+        await _dialled(workers, "nod_0")
+        await asyncio.sleep(0.03)
+        second = asyncio.create_task(runtime.member("nod_0"))
+        await asyncio.gather(first, second)
+
+        assert workers.dials == ["nod_0", "nod_0"]
+        assert [client.stopped for client in workers.clients] == [True, False]
+
+    async def it_calls_a_client_replaced_under_whoever_was_watching_it_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, workers = _standalone(monkeypatch, "nod_0")
+        monkeypatch.setattr(runtimes_module, "MEMBERSHIP", 30.0)
+        workers.missing["nod_0"] = 1
+        watching = asyncio.create_task(runtime.member("nod_0"))
+        await _dialled(workers, "nod_0")
+        stale = await runtime.system("nod_0")
+
+        await runtime._redial("nod_0", stale)
+
+        async with asyncio.timeout(1):
+            with pytest.raises(casty.Unavailable):
+                await watching
+
+    async def it_still_owes_a_node_its_other_dial_when_that_dial_timed_out(monkeypatch: pytest.MonkeyPatch) -> None:
+        """A dial that ended at its deadline did not look for the worker, so the next caller may still dial again over it."""
+        runtime, workers = _standalone(monkeypatch, "nod_0")
+        workers.missing["nod_0"] = 2
+        workers.expiring.add(1)
+
+        with pytest.raises(TimeoutError):
+            await runtime.member("nod_0")
+        await runtime.member("nod_0")
+
+        assert len(workers.dials) == 4, "missed, timed out, missed, found"
+
+    def describe_when_a_node_is_let_go_of() -> None:
+        async def it_ends_the_dial_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+            runtime, workers = _standalone(monkeypatch, "nod_old")
+            workers.stuck.add("nod_old")
+            waiting = asyncio.create_task(runtime.member("nod_old"))
+            await _dialled(workers, "nod_old")
+
+            async with asyncio.timeout(0.1):
+                await runtime.detach("nod_old")
+                with pytest.raises(SshUnavailableError):
+                    await waiting
+
+            assert workers.dialling == 0
+
+        async def it_stops_a_client_whose_handshake_landed_as_its_dial_was_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+            runtime, workers = _standalone(monkeypatch, "nod_old")
+            workers.landing.add("nod_old")
+            waiting = asyncio.create_task(runtime.member("nod_old"))
+            await _dialled(workers, "nod_old")
+
+            await runtime.detach("nod_old")
+            with pytest.raises(SshUnavailableError):
+                await waiting
+
+            assert [client.gone for client in workers.clients] == [True]
+            assert not runtime._systems
+
+        async def it_stops_that_client_even_if_the_compute_closes_meanwhile(monkeypatch: pytest.MonkeyPatch) -> None:
+            runtime, workers = _standalone(monkeypatch, "nod_old")
+            workers.landing.add("nod_old")
+            workers.closing = 0.05
+            waiting = asyncio.create_task(runtime.member("nod_old"))
+            await _dialled(workers, "nod_old")
+
+            await runtime.detach("nod_old")
+            with pytest.raises(SshUnavailableError):
+                async with asyncio.timeout(1):
+                    await asyncio.gather(waiting, runtime.close())
+
+            async with asyncio.timeout(1):
+                while not workers.clients[0].gone:
+                    await asyncio.sleep(0.005)
+
+        async def it_keeps_no_client_whose_node_went_away_while_it_was_dialled(monkeypatch: pytest.MonkeyPatch) -> None:
+            """The channel gave up on its own, so nobody cancelled the dial and its handshake went through."""
+            runtime, workers = _standalone(monkeypatch, "nod_old")
+            workers.latency = 0.05
+            waiting = asyncio.create_task(runtime.member("nod_old"))
+            await _dialled(workers, "nod_old")
+
+            await workers.links["nod_old"].close()
+            with pytest.raises(SshUnavailableError):
+                await waiting
+
+            assert [client.gone for client in workers.clients] == [True]
+            assert not runtime._systems
+
+        async def it_refuses_whoever_asks_for_it_afterwards_without_a_dial(monkeypatch: pytest.MonkeyPatch) -> None:
+            runtime, workers = _standalone(monkeypatch, "nod_old")
+            await runtime.detach("nod_old")
+
+            async with asyncio.timeout(0.05):
+                for asking in (runtime.system, runtime.member, runtime.control):
+                    with pytest.raises(SshUnavailableError):
+                        await asking("nod_old")
+
+            assert workers.dials == []
+
+        async def it_ends_a_wait_for_a_worker_that_is_not_in_view(monkeypatch: pytest.MonkeyPatch) -> None:
+            runtime, workers = _standalone(monkeypatch, "nod_old")
+            monkeypatch.setattr(runtimes_module, "MEMBERSHIP", 30.0)
+            workers.missing["nod_old"] = 9
+            waiting = asyncio.create_task(runtime.member("nod_old"))
+            await _dialled(workers, "nod_old")
+
+            await runtime.detach("nod_old")
+            async with asyncio.timeout(0.5):
+                with pytest.raises(SshUnavailableError):
+                    await waiting
+
+            assert workers.dials == ["nod_old"], "a node that is gone is not dialled again"
+
+    async def it_ends_every_dial_in_flight_when_the_compute_closes(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, workers = _standalone(monkeypatch, "nod_0", "nod_1")
+        workers.stuck.update({"nod_0", "nod_1"})
+        waiting = [asyncio.create_task(runtime.member(node_id)) for node_id in ("nod_0", "nod_1")]
+        await _dialled(workers, "nod_0", "nod_1")
+
+        async with asyncio.timeout(0.5):
+            await runtime.close()
+            outcomes = await asyncio.gather(*waiting, return_exceptions=True)
+
+        assert [type(outcome) for outcome in outcomes] == [SshUnavailableError, SshUnavailableError]
+        assert workers.dialling == 0
+
+    async def it_dials_nobody_once_the_compute_is_closing(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, workers = _standalone(monkeypatch, "nod_0", "nod_1")
+        await runtime.system("nod_0")
+        workers.closing = 0.05
+        closing = asyncio.create_task(runtime.close())
+        async with asyncio.timeout(1):
+            while not workers.clients[0].stopped:
+                await asyncio.sleep(0)
+
+            with pytest.raises(SshUnavailableError):
+                await runtime.system("nod_1")
+            await closing
+
+        assert workers.dials == ["nod_0"]
+        assert [client.gone for client in workers.clients] == [True]
+        assert not runtime._systems
+
+    async def it_does_not_start_a_node_when_the_runtime_closes_while_resolving_source(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtimes = Runtimes(lambda *_: None, _quiet, _quiet, _quiet)
+        runtime = runtimes.open("cmp_test", "pypi", "key", cluster=False)
+        resolving, release = asyncio.Event(), asyncio.Event()
+
+        async def source() -> object:
+            resolving.set()
+            await release.wait()
+            return object()
+
+        monkeypatch.setattr(runtime, "source", source)
+        starting = asyncio.create_task(
+            runtimes.start(
+                runtime,
+                "nod_0",
+                Machine(id="m-0", state="running", host="10.0.0.1", private_host="10.0.0.1"),
+                SPEC.image,
+                rank=0,
+                peers=("10.0.0.1",),
+                seeds=(),
+                concurrency=1,
+                plugins=(),
+            )
+        )
+
+        async with asyncio.timeout(1):
+            await resolving.wait()
+            await runtimes.close("cmp_test")
+            release.set()
+            await starting
+
+        assert runtime.closed
+        assert runtime.nodes == {}
+
+
+def describe_telling_a_worker_the_compute_was_resized() -> None:
+    peers = ("10.0.0.1", "10.0.0.2")
+
+    async def it_waits_for_a_link_that_is_down(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, workers = _standalone(monkeypatch, "nod_0")
+        workers.links["nod_0"].drop()
+
+        await runtime.retopology("nod_0", peers)
+        assert runtime.ready == ("nod_0",) and workers.dials == []
+        assert runtime.nodes["nod_0"].peers != peers
+
+        workers.links["nod_0"].restore()
+        await runtime.retopology("nod_0", peers)
+        assert runtime.nodes["nod_0"].peers == peers
+
+    async def it_tells_it_again_on_the_next_pass_when_it_was_not_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+        runtime, workers = _standalone(monkeypatch, "nod_0")
+        workers.expiring.add(0)
+
+        await runtime.retopology("nod_0", peers)
+        assert runtime.nodes["nod_0"].peers != peers
+
+        await runtime.retopology("nod_0", peers)
+        assert runtime.nodes["nod_0"].peers == peers
+
 
 class _Recording(Runtimes):
     """The runtimes with the machine taken out: what each node would be started with, and no SSH."""
@@ -227,7 +525,7 @@ class _Recording(Runtimes):
 
     async def start(self, runtime: Runtime, node_id: str, machine: Machine, **built: object) -> None:
         self._started[node_id] = built["seeds"]  # type: ignore[assignment]
-        runtime.track(node_id, _machinery(machine.host or ""))
+        runtime.track(node_id, machinery(machine.host or ""))
 
 
 class _View:
@@ -255,22 +553,6 @@ async def _quiet(*_: object) -> None:
     pass
 
 
-def _machinery(address: str, tunnel: int | None = None) -> Machinery:
-    node = Machinery(
-        Machine(id=f"m-{address}", state="running", host=address, private_host=address),
-        compute="cmp_test",
-        private_key="key",
-        image=Image(),
-        source=Source(arguments=("skyward",)),
-        listener=lambda *_: None,
-        output=_quiet,
-        sample=_quiet,
-        phase=_quiet,
-    )
-    node.tunnel = tunnel
-    return node
-
-
 def _row(node_id: str, rank: int, address: str | None, state: NodeState = "ready") -> Node:
     return Node(
         id=node_id,
@@ -284,6 +566,24 @@ def _row(node_id: str, rank: int, address: str | None, state: NodeState = "ready
         created_at=datetime.now(UTC),
         address=address,
     )
+
+
+def _standalone(monkeypatch: pytest.MonkeyPatch, *node_ids: str) -> tuple[Runtime, Workers]:
+    """A runtime with no cluster, holding the nodes named, each ready and with a worker of its own."""
+    workers = Workers()
+    monkeypatch.setattr(casty, "Client", workers.client)
+    monkeypatch.setattr(runtimes_module, "MEMBERSHIP", 0.05)
+    runtime = _runtime(cluster=False)
+    for node_id in node_ids:
+        workers.join(runtime, node_id)
+    return runtime, workers
+
+
+async def _dialled(workers: Workers, *node_ids: str) -> None:
+    """Until every node named has been dialled."""
+    async with asyncio.timeout(5):
+        while not set(node_ids) <= set(workers.dials):
+            await asyncio.sleep(0)
 
 
 async def _connecting(tmp_path: Path, machines: int) -> tuple[Connector, tuple[Node, ...], dict[str, tuple[str, ...]]]:
@@ -331,6 +631,6 @@ async def _dialling(monkeypatch: pytest.MonkeyPatch, *clusters: Sequence[str]) -
 
     runtime = _runtime()
     for index, address in enumerate(("10.0.0.1", "10.0.0.2")):
-        runtime.track(f"nod_{index}", _machinery(address, tunnel=40000 + index))
+        runtime.track(f"nod_{index}", machinery(address, tunnel=40000 + index))
     return runtime, dialled
 

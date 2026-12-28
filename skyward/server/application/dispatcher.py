@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Callable
 import casty
 
 from skyward.server.application.connector import HELD
-from skyward.server.application.runtimes import Runtime, Runtimes
+from skyward.server.application.runtimes import ClientStoppedError, Runtime, Runtimes, stopped_as_unavailable
 from skyward.server.application.ssh import SshUnavailableError
 from skyward.server.persistence.computes import ComputeStore
 from skyward.server.persistence.functions import BlobStore
@@ -68,6 +68,9 @@ dialled dead. And an ask can die with the link up — a worker that does not ans
 behind a healthy channel — where going straight back is asking forever, as fast as
 the loop turns.
 """
+
+MISSES = 3
+"""Consecutive dial timeouts behind a live link before a worker is taken as wedged."""
 
 
 STOP_SECONDS = 10.0
@@ -161,11 +164,13 @@ class Dispatcher:
         if runtime is None:
             return
 
-        for execution in stopping:
-            assert execution.node_id is not None
-            await self._stop(task.compute_id, execution.node_id, execution.id)
-            if execution.id not in runtime.dispatched:
-                await self._reattach(task, execution, runtime)
+        if stopping:
+            await asyncio.gather(*(self._stop(task.compute_id, execution.node_id, execution.id) for execution in stopping if execution.node_id))
+            task = await self._tasks.get(task_id)
+            stopping = [execution for execution in task.executions if (execution.stopping or execution.state == "cancel_requested") and execution.node_id]
+            for execution in stopping:
+                if execution.id not in runtime.dispatched:
+                    await self._reattach(task, execution, runtime)
 
         placeable = False
         for execution in task.executions:
@@ -392,38 +397,89 @@ class Dispatcher:
         The handing over is answered once the worker holds the attempt, not once it has
         run it: the wait is :meth:`_await`'s, the same one a daemon that restarted under
         the attempt does. One whose answer was lost on the wire may or may not have
-        arrived, and the wait is what finds out — a worker that never got it says so.
+        arrived, and the wait is what finds out — a worker that never got it says so. One
+        that never left, because the client was stopped first, is handed over again.
         """
-        started = False
+        sent = False
         try:
             code = await self._blobs.get(task.function)
             args = await self._blobs.get(task.args_sha256)
             decision = await self._blobs.get(task.retry) if task.retry else b""
 
-            attempt = await runtime.execution(node_id, execution.id)
-
-            if not await self._tasks.observe(execution.id, "started", node_id=node_id):
+            attempt = await self._reached(task, execution, runtime, node_id)
+            if attempt is None or not await self._tasks.observe(execution.id, "started", node_id=node_id):
                 await self._tasks.release(execution.id)
                 return
-            started = True
 
-            recorded = tuple(runtime.recorded.pop(node_id, ()))
-            try:
-                await attempt.ask(worker.Run(code, args, decision, execution.ordinal, recorded))
-            except LINK_ERRORS as exc:
-                logger.bind(compute_id=task.compute_id, node_id=node_id).warning(
-                    "the link dropped handing execution {} over ({}); the worker will be asked for it when the link is back",
-                    execution.id,
-                    exc,
-                )
-                await asyncio.sleep(RELINK)
+            run = worker.Run(code, args, decision, execution.ordinal, tuple(runtime.recorded.pop(node_id, ())))
+            while True:
+                try:
+                    with stopped_as_unavailable():
+                        await attempt.ask(run)
+                    sent = True
+                except ClientStoppedError:
+                    state = await self._state(task.id, execution.id)
+                    if state == "cancel_requested":
+                        await self._tasks.observe(execution.id, "cancelled")
+                        await self._tasks.release(execution.id)
+                        return
+                    if state not in PENDING:
+                        await self._tasks.release(execution.id)
+                        return
+                    attempt = await self._reached(task, execution, runtime, node_id)
+                    if attempt is None:
+                        if await self._cancelling(task.id, execution.id):
+                            await self._tasks.observe(execution.id, "cancelled")
+                        await self._tasks.release(execution.id)
+                        return
+                    continue
+                except LINK_ERRORS as exc:
+                    sent = True
+                    logger.bind(compute_id=task.compute_id, node_id=node_id).warning(
+                        "the link dropped handing execution {} over ({}); the worker will be asked for it when the link is back",
+                        execution.id,
+                        exc,
+                    )
+                    await self._relink(runtime, node_id)
+                break
             await self._await(task, execution, runtime, node_id)
         except Exception as exc:
-            await self._lost(task, execution, exc, retry.Lost("unknown" if started else "never_started", node_id))
+            await self._lost(task, execution, exc, retry.Lost("unknown" if sent else "never_started", node_id))
         finally:
             runtime.dispatched.discard(execution.id)
             self._wake("task.changed", task_id=task.id)
             self._wake("compute.dispatch", compute_id=task.compute_id)
+
+    async def _reached(
+        self, task: Task, execution: Execution, runtime: Runtime, node_id: str
+    ) -> casty.Ref[worker.ExecutionMessage] | None:
+        """The attempt's key on its worker, dialled across link drops while the node is held.
+
+        A dial that dies on the wire says nothing about the attempt, which has not been
+        sent. Gives up after :data:`MISSES` consecutive timeouts behind a live link so a
+        wedged worker does not hold the slot forever, returns ``None`` if the attempt was
+        answered for or cancelled meanwhile, and raises :class:`SshUnavailableError` once
+        the node is let go of.
+        """
+        misses = 0
+        while True:
+            try:
+                await runtime.linked(node_id)
+                return await runtime.execution(node_id, execution.id)
+            except LINK_ERRORS as exc:
+                if node_id not in runtime.reachable:
+                    misses = 0
+                elif isinstance(exc, TimeoutError):
+                    misses += 1
+                state = await self._state(task.id, execution.id)
+                if state not in PENDING or state == "cancel_requested":
+                    return None
+                if misses >= MISSES:
+                    raise
+                logger.bind(compute_id=runtime.compute, node_id=node_id).debug(
+                    "the worker was not reached to hand execution {} over; dialling again: {!r}", execution.id, exc
+                )
+                await self._relink(runtime, node_id)
 
     async def _reattach(self, task: Task, execution: Execution, runtime: Runtime) -> None:
         """An attempt in flight that nothing in this process is waiting on.
@@ -497,14 +553,16 @@ class Dispatcher:
                 try:
                     await runtime.linked(node_id)
                     attempt = await runtime.execution(node_id, execution.id)
-                    match await _LOOKUPS.decode(await attempt.ask(worker.Result())):
+                    with stopped_as_unavailable():
+                        answered = await attempt.ask(worker.Result())
+                    match await _LOOKUPS.decode(answered):
                         case Pending():
                             pass
                         case settled:
                             return settled
                 except LINK_ERRORS as exc:
                     log.debug("the link dropped while waiting for execution {}: {}", execution.id, exc)
-                    await asyncio.sleep(RELINK)
+                    await self._relink(runtime, node_id)
 
         try:
             match await answer():
@@ -520,6 +578,11 @@ class Dispatcher:
             log.exception("could not wait for execution {}; the next pass waits again", execution.id)
             return False
         return True
+
+    async def _relink(self, runtime: Runtime, node_id: str) -> None:
+        """Give a dropped link :data:`RELINK` seconds before it is tried again, unless its node is gone and there is no link to wait for."""
+        if node_id in runtime.held:
+            await asyncio.sleep(RELINK)
 
     async def _settle(self, task: Task, execution: Execution, outcome: Outcome, node_id: str | None) -> None:
         """The worker's answer, written as the attempt's verdict unless one was written first.
@@ -609,15 +672,19 @@ class Dispatcher:
         if await self._tasks.observe(execution.id, state, error=error, again=True):
             self._wake("compute.dispatch", compute_id=task.compute_id)
 
+    async def _state(self, task_id: str, execution_id: str) -> ExecutionState | None:
+        """The attempt's current state in the store: the task a wait began with may predate a cancel or timeout."""
+        task = await self._tasks.get(task_id)
+        return next((execution.state for execution in task.executions if execution.id == execution_id), None)
+
     async def _cancelling(self, task_id: str, execution_id: str) -> bool:
         """Whether the attempt's cancel is pending, as the store says now: the task a wait began with predates the cancel."""
-        task = await self._tasks.get(task_id)
-        return any(execution.id == execution_id and execution.state == "cancel_requested" for execution in task.executions)
+        return await self._state(task_id, execution_id) == "cancel_requested"
 
     async def _stop(self, compute_id: str, node_id: str, execution_id: str) -> None:
         """Ask a worker to stop an attempt. One not delivered is asked again by the next sweep."""
         runtime = self._runtimes.of(compute_id)
-        if runtime is None or node_id not in runtime.ready:
+        if runtime is None or node_id not in runtime.reachable:
             return
         try:
             async with asyncio.timeout(STOP_SECONDS):

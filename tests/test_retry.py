@@ -11,12 +11,15 @@ import json
 import os
 import sqlite3
 import threading
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import casty
 import msgspec
 import pytest
 
+import skyward.server.application.dispatcher as dispatcher_module
 from skyward.core.function import Pending, function
 from skyward.core.view import ComputeView, observe
 from skyward.server.application.dispatcher import Dispatcher
@@ -34,9 +37,9 @@ from skyward.shared.errors import TaskFailedError, TaskIndeterminateError
 from skyward.shared.events import TaskEvent
 from skyward.shared.frames import Done, Failed, Lookup, Lost, Unknown
 from skyward.shared.provider import Machine
-from skyward.shared.schemas import Error, Task, TaskCreate
+from skyward.shared.schemas import Error, ExecutionState, Task, TaskCreate
 from skyward.worker import ipc, worker
-from tests.conftest import execution, given, hosting
+from tests.conftest import Workers, execution, given, hosting
 
 pytestmark = pytest.mark.local
 
@@ -343,7 +346,7 @@ def describe_the_worker() -> None:
 
 
 class _Plane:
-    """The daemon's stores over one compute, with two ready nodes and a task on one of them."""
+    """The daemon's stores over one compute, with its nodes ready and a task on one of them."""
 
     def __init__(
         self,
@@ -375,7 +378,7 @@ class _Plane:
         return [(event["state"], event["attempt"]) for event in events if event["type"] == "task.state" and event["task"] == task]
 
 
-async def _plane(database: Path) -> _Plane:
+async def _plane(database: Path, machines: int = 2) -> _Plane:
     events = EventStore()
     computes, compute = await given(database, events=events)
     nodes, blobs = NodeStore(), BlobStore()
@@ -388,7 +391,7 @@ async def _plane(database: Path) -> _Plane:
     plane = _Plane(tasks, nodes, blobs, events, Dispatcher(computes, tasks, nodes, blobs, runtimes, Wakeup()), runtimes, compute.id)
 
     ids = []
-    for index in range(2):
+    for index in range(machines):
         node = await nodes.request(compute.id, compute.generation)
         await nodes.launched(node.id, Machine(id=f"m-{index}", state="running", host=f"10.0.0.{index}"))
         await nodes.observe(node.id, "connecting")
@@ -569,6 +572,354 @@ def describe_the_daemon() -> None:
                 (second_node, elsewhere, ()),
                 (first_node, sent[3][1], (second,)),
             ], "each node hears only of its own recorded outcomes, and hears of each once"
+
+
+def describe_a_compute_whose_workers_are_each_dialled_alone() -> None:
+    async def it_starts_a_task_while_the_dial_to_another_node_is_stuck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An outage leaves every old node a dial that ends at its deadline, and the replacements must not queue behind them."""
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=2)
+        old, new = plane.node_ids
+        workers.stuck.add(old)
+        workers.running.add(new)
+        stranded, placed = await _queue(plane, 0), await _queue(plane, 1)
+
+        async with asyncio.timeout(0.5):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _in(plane, placed, "started"))
+
+        assert old in workers.dials and await _in(plane, stranded, "dispatching")
+        await plane.runtimes.close(plane.compute)
+
+    async def it_starts_every_node_s_task_as_soon_as_its_own_dial_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=10)
+        workers.latency = 0.15
+        workers.running.update(plane.node_ids)
+        tasks = [await _queue(plane, rank) for rank in range(10)]
+
+        async with asyncio.timeout(0.6):
+            await plane.dispatcher.resume(plane.compute)
+            for task in tasks:
+                await _until(lambda task=task: _in(plane, task, "started"))
+
+        assert workers.peak == 10, "every dial was in flight at once"
+        assert sorted(workers.dials) == sorted(plane.node_ids), "and each node was dialled once"
+        await plane.runtimes.close(plane.compute)
+
+    async def it_hands_an_attempt_over_once_however_many_passes_offer_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=2)
+        workers.latency = 0.05
+        workers.running.update(plane.node_ids)
+        tasks = [await _queue(plane, rank) for rank in (0, 1)]
+
+        async def offer() -> None:
+            await asyncio.gather(
+                *(plane.dispatcher.resume(plane.compute) for _ in range(5)),
+                *(plane.dispatcher.task(task.id) for task in tasks for _ in range(5)),
+            )
+
+        async with asyncio.timeout(5):
+            await offer()
+            for task in tasks:
+                await _until(lambda task=task: _in(plane, task, "started"))
+            await offer()
+            workers.running.clear()
+            for task in tasks:
+                await _until(lambda task=task: _in(plane, task, "succeeded"))
+
+        assert sorted(workers.runs) == sorted((node_id, task.executions[0].id) for node_id, task in zip(plane.node_ids, tasks, strict=True))
+
+    async def it_waits_for_the_same_attempt_across_a_dropped_link_while_others_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=2)
+        monkeypatch.setattr(dispatcher_module, "RELINK", 0.02)
+        dropping, steady = plane.node_ids
+        workers.running.update(plane.node_ids)
+        kept = await _queue(plane, 0)
+        id = kept.executions[0].id
+
+        async with asyncio.timeout(5):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _now(workers.asked == [(dropping, id)]))
+
+            workers.links[dropping].drop()
+            other = await _queue(plane, 1)
+            async with asyncio.timeout(0.5):
+                await plane.dispatcher.resume(plane.compute)
+                await _until(lambda: _in(plane, other, "started"))
+            assert await _in(plane, kept, "started"), "a link that is down says nothing about the attempt behind it"
+
+            workers.links[dropping].restore()
+            await _until(lambda: _now(workers.asked.count((dropping, id)) == 2))
+            workers.running.clear()
+            await _until(lambda: _in(plane, kept, "succeeded"))
+            await _until(lambda: _in(plane, other, "succeeded"))
+
+        assert workers.runs == [(dropping, id), (steady, other.executions[0].id)], "the attempt was handed over once"
+        assert [e.id for e in (await plane.tasks.get(kept.id)).executions] == [id]
+
+    async def it_stops_waiting_at_once_when_the_node_is_let_go_of(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        monkeypatch.setattr(dispatcher_module, "RELINK", 30.0)
+        (node_id,) = plane.node_ids
+        workers.running.add(node_id)
+        task = await _queue(plane, 0)
+        runtime = plane.runtimes.holding(plane.compute)
+
+        async with asyncio.timeout(5):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _now(bool(workers.asked)))
+
+        async with asyncio.timeout(0.5):
+            await runtime.detach(node_id)
+            await _until(lambda: _now(not runtime.dispatched))
+
+        assert await _in(plane, task, "started"), "whether it went with its node is the store's to say"
+
+    async def it_dials_again_for_an_attempt_whose_dial_timed_out_before_it_was_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Nothing ran, so there is no loss to ask a retry decision about, and a task that has none still gets its answer."""
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        monkeypatch.setattr(dispatcher_module, "RELINK", 0.01)
+        workers.expiring.update({0, 1})
+        task = await _queue(plane, 0, decision=None)
+
+        async with asyncio.timeout(5):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _in(plane, task, "succeeded"))
+
+        assert len(workers.dials) == 3
+        assert workers.runs == [(plane.node_ids[0], task.executions[0].id)]
+
+    async def it_does_not_send_an_attempt_that_was_answered_for_while_it_was_dialling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        monkeypatch.setattr(dispatcher_module, "RELINK", 0.05)
+        workers.expiring.add(0)
+        task = await _queue(plane, 0)
+        runtime = plane.runtimes.holding(plane.compute)
+
+        async with asyncio.timeout(5):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _now(bool(workers.dials)))
+            await plane.tasks.observe(task.executions[0].id, "timed_out", stopping=True)
+            await _until(lambda: _now(not runtime.dispatched))
+
+        (execution,) = (await plane.tasks.get(task.id)).executions
+        assert (execution.state, execution.stopping) == ("timed_out", False), "its verdict stands and its slot is free"
+        assert workers.runs == []
+
+    async def it_hands_over_again_an_attempt_its_client_was_stopped_before_sending(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Another caller dials again between the attempt being addressed and being sent, while its start is written."""
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        (node_id,) = plane.node_ids
+        runtime = plane.runtimes.holding(plane.compute)
+        task = await _queue(plane, 0, decision=None)
+        observe = plane.tasks.observe
+
+        async def observed(execution_id: str, state: ExecutionState, node_id: str | None = None, result_sha256: str | None = None) -> bool:
+            if state == "started" and node_id:
+                await runtime._redial(node_id, await runtime.system(node_id))
+            return await observe(execution_id, state, node_id=node_id, result_sha256=result_sha256)
+
+        monkeypatch.setattr(plane.tasks, "observe", observed)
+
+        async with asyncio.timeout(5):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _in(plane, task, "succeeded"))
+
+        assert workers.runs == [(node_id, task.executions[0].id)]
+        assert [client.stopped for client in workers.clients] == [True, False]
+
+    async def it_survives_a_node_let_go_of_while_it_asks_it_to_stop_an_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The sweep runs on the daemon's tick, which a cancellation escaping it would end for every compute."""
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        (node_id,) = plane.node_ids
+        workers.stuck.add(node_id)
+        task = await _queue(plane, 0, run_timeout=0.01)
+        await plane.tasks.observe(task.executions[0].id, "started", node_id=node_id)
+        await asyncio.sleep(0.02)
+
+        async with asyncio.timeout(1):
+            sweep = asyncio.create_task(plane.dispatcher.expire())
+            await _until(lambda: _now(bool(workers.dials)))
+            await plane.runtimes.detach(plane.compute, node_id)
+            await sweep
+
+        assert await _in(plane, task, "timed_out")
+
+    async def it_asks_every_node_to_stop_its_attempt_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One node that never answers costs a sweep its whole deadline, and a broadcast has an attempt on each."""
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=5)
+        monkeypatch.setattr(dispatcher_module, "STOP_SECONDS", 0.2)
+        workers.stuck.update(plane.node_ids)
+        task, _ = await plane.tasks.submit(
+            TaskCreate(compute=plane.compute, function="f" * 64, dispatch="all", args_inline=b"args"), idempotency_key="broadcast"
+        )
+        for attempt in task.executions:
+            await plane.tasks.observe(attempt.id, "started", node_id=plane.node_ids[attempt.rank])
+        await plane.tasks.cancel(task.id, idempotency_key="cancel")
+
+        async with asyncio.timeout(0.7):
+            await plane.dispatcher.task(task.id)
+
+        assert set(workers.dials) == set(plane.node_ids)
+        await plane.runtimes.close(plane.compute)
+
+    async def it_asks_nothing_of_a_node_whose_link_is_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        (node_id,) = plane.node_ids
+        workers.links[node_id].drop()
+
+        await plane.dispatcher._stop(plane.compute, node_id, "exe_1")
+
+        assert workers.dials == []
+
+    async def it_gives_up_on_a_wedged_worker_and_lets_a_retry_land(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Repeated dial timeouts behind a live link free the slot instead of dialling forever."""
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=2)
+        monkeypatch.setattr(dispatcher_module, "RELINK", 0.01)
+        workers.expiring.update({0, 1, 2})
+        decision = await plane.blobs.store(codec.dumps(retry.default))
+        task = await _queue(plane, None, decision=decision)
+        runtime = plane.runtimes.holding(plane.compute)
+
+        async with asyncio.timeout(5):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _now(not runtime.dispatched))
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _settled_to(plane, task, "succeeded"))
+            await _until(lambda: _now(not runtime.dispatched))
+
+        executions = (await plane.tasks.get(task.id)).executions
+        assert [e.state for e in executions] == ["indeterminate", "succeeded"]
+        assert all(not e.stopping for e in executions)
+        assert len(workers.dials) == 4
+
+    async def it_releases_a_wedged_attempt_that_expires_while_dialling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        monkeypatch.setattr(dispatcher_module, "RELINK", 0.01)
+        workers.latency = 0.02
+        workers.expiring.update(range(10))
+        task = await _queue(plane, 0)
+        runtime = plane.runtimes.holding(plane.compute)
+
+        async with asyncio.timeout(2):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _now(bool(workers.dials)))
+            await plane.tasks.observe(task.executions[0].id, "timed_out", stopping=True)
+            await _until(lambda: _now(not runtime.dispatched))
+
+        (execution,) = (await plane.tasks.get(task.id)).executions
+        assert (execution.state, execution.stopping) == ("timed_out", False)
+        assert workers.runs == []
+        assert len(workers.dials) <= 2
+
+    async def it_stops_dialling_a_wedged_worker_when_the_task_is_cancelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        monkeypatch.setattr(dispatcher_module, "RELINK", 0.01)
+        workers.latency = 0.02
+        workers.expiring.update(range(10))
+        task = await _queue(plane, 0)
+        runtime = plane.runtimes.holding(plane.compute)
+
+        async with asyncio.timeout(2):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _now(bool(workers.dials)))
+            await plane.tasks.cancel(task.id, idempotency_key="cancel-wedged")
+            await _until(lambda: _now(not runtime.dispatched))
+
+        (execution,) = (await plane.tasks.get(task.id)).executions
+        assert (execution.state, execution.stopping) == ("cancelled", False)
+        assert workers.runs == []
+        assert len(workers.dials) <= 2
+
+    async def it_does_not_reattach_an_attempt_released_while_stop_was_in_flight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, _ = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        (node_id,) = plane.node_ids
+        runtime = plane.runtimes.holding(plane.compute)
+        task = await _queue(plane, 0)
+        execution_id = task.executions[0].id
+        await plane.tasks.observe(execution_id, "started", node_id=node_id)
+        await plane.tasks.observe(execution_id, "timed_out", stopping=True)
+
+        async def release_during_stop(_compute_id: str, _node_id: str, stopped_id: str) -> None:
+            await plane.tasks.release(stopped_id)
+
+        monkeypatch.setattr(plane.dispatcher, "_stop", release_during_stop)
+
+        await plane.dispatcher.task(task.id)
+
+        assert execution_id not in runtime.dispatched
+
+    async def it_cancels_without_sending_when_client_stopped_after_cancel_requested(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        plane, workers = await _standalone(tmp_path / "skyward.sqlite", monkeypatch, machines=1)
+        (node_id,) = plane.node_ids
+        runtime = plane.runtimes.holding(plane.compute)
+        task = await _queue(plane, 0, decision=None)
+        observe = plane.tasks.observe
+
+        async def observed(execution_id: str, state: ExecutionState, node_id: str | None = None, result_sha256: str | None = None) -> bool:
+            written = await observe(execution_id, state, node_id=node_id, result_sha256=result_sha256)
+            if state == "started" and node_id:
+                await plane.tasks.cancel(task.id, idempotency_key="cancel-before-send")
+                await runtime._redial(node_id, await runtime.system(node_id))
+            return written
+
+        monkeypatch.setattr(plane.tasks, "observe", observed)
+
+        async with asyncio.timeout(5):
+            await plane.dispatcher.resume(plane.compute)
+            await _until(lambda: _now(not runtime.dispatched))
+
+        (execution,) = (await plane.tasks.get(task.id)).executions
+        assert (execution.state, execution.stopping) == ("cancelled", False)
+        assert workers.runs == []
+
+
+async def _standalone(database: Path, monkeypatch: pytest.MonkeyPatch, machines: int) -> tuple[_Plane, Workers]:
+    """The daemon over a compute with no cluster, holding every node of it with a worker behind each."""
+    plane = await _plane(database, machines)
+    workers = Workers()
+    monkeypatch.setattr(casty, "Client", workers.client)
+    runtime = plane.runtimes.open(plane.compute, "pypi", "a private key", cluster=False)
+    for node_id in plane.node_ids:
+        workers.join(runtime, node_id)
+    return plane, workers
+
+
+async def _queue(plane: _Plane, rank: int | None, decision: str | None | msgspec.UnsetType = msgspec.UNSET, run_timeout: float | None = None) -> Task:
+    """A task waiting for the node at one rank, or any ready node when ``rank`` is ``None``."""
+    code = await plane.blobs.store(codec.dumps(answer))
+    task, _ = await plane.tasks.submit(
+        TaskCreate(
+            compute=plane.compute,
+            function=code,
+            dispatch="one",
+            rank=rank,
+            args_inline=b"args",
+            retry=decision,
+            run_timeout_seconds=run_timeout,
+        ),
+        idempotency_key=os.urandom(4).hex(),
+    )
+    return task
+
+
+async def _in(plane: _Plane, task: Task, state: ExecutionState) -> bool:
+    """Whether the task's only attempt is in that state."""
+    return [execution.state for execution in (await plane.tasks.get(task.id)).executions] == [state]
+
+
+async def _settled_to(plane: _Plane, task: Task, state: ExecutionState) -> bool:
+    """Whether the task's latest attempt reached that state."""
+    executions = (await plane.tasks.get(task.id)).executions
+    return bool(executions) and executions[-1].state == state
+
+
+async def _now(holds: bool) -> bool:
+    return holds
+
+
+async def _until(holds: Callable[[], Awaitable[bool]]) -> None:
+    while not await holds():
+        await asyncio.sleep(0.005)
 
 
 def describe_the_client_s_view() -> None:
