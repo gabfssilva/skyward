@@ -27,14 +27,15 @@ Every command below accepts `--url` (daemon URL, overrides `SKYWARD_URL`; defaul
 ## `sky server` — the daemon
 
 ```
-sky server start [--host 127.0.0.1] [--port 17590] [--foreground] [--timeout 30.0] [--database PATH]
+sky server start [--host 127.0.0.1] [--port 17590] [--foreground] [--database PATH]
 sky server stop  [--timeout 10.0]
 sky server restart [--host 127.0.0.1] [--port 17590] [--timeout 30.0] [--database PATH]
 sky server status [--url URL] [--host 127.0.0.1] [--port 17590] [-o table|json]
 sky server interface set INTERFACE
 ```
 
-- `start` detaches by default, records the pid in `~/.skyward/server.pid`, logs to `~/.skyward/server.log`, and waits up to `--timeout` for liveness before giving up.
+- `start` detaches by default, logs to `~/.skyward/server.log`, and waits for liveness for as long as the daemon's process is alive, saying every ten seconds that it is still starting; it fails as soon as the process ends. The daemon records its own pid in `~/.skyward/server.pid` once it holds the port, so `stop` reaches one that is still starting.
+- `restart --timeout` is how long the old daemon has to leave.
 - `~/.skyward/server.log` is the only place a failed provider launch is reported; the compute's event log does not carry it.
 - `--foreground` runs attached and ends with the terminal.
 - `--database` is passed to the spawned process as `SKYWARD_DATABASE`. It is the only command that takes one.

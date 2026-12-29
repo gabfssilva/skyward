@@ -363,6 +363,7 @@ def describe_a_compute_that_has_ended() -> None:
         await _delete(store, compute.id)
         said = await EventRow.select(EventRow.created_at).where((EventRow.compute_id == compute.id) & (EventRow.type == "compute.deleted")).first()
         await ComputeRow.update({ComputeRow.deleted_at: None, ComputeRow.deletion_cause: None}).where(ComputeRow.id == compute.id).run()
+        await ComputeRow.raw("PRAGMA user_version = 0").run()
 
         await connect(tmp_path / "skyward.sqlite")
 
@@ -1136,6 +1137,7 @@ def describe_a_spec_written_under_the_old_vocabulary() -> None:
             "UPDATE computes SET spec = json_remove(json_set(spec, '$.nodes.desired', "
             "json_extract(spec, '$.nodes.initial')), '$.nodes.initial')"
         ).run()
+        await ComputeRow.raw("PRAGMA user_version = 0").run()
 
         await connect(database)
 

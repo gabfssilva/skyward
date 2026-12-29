@@ -90,8 +90,12 @@ recorded before the log kept the node it came off is given it from its own
 payload, which has named it all along. A line recorded while its ``task`` named the
 execution is given the task that execution is an attempt at, and keeps the
 execution under its own name.
-Each statement matches only rows still carrying the old shape, so running the
-list on every start is a no-op after the first.
+
+Each is run once per file. Nothing writes an old shape any more, and finding that
+out again reads every event ever recorded: seconds to minutes of a daemon that does
+not answer yet, growing with the log. ``PRAGMA user_version`` counts the ones a file
+has been through, so a statement's place in the list is its name: a new one goes at
+the end, and none is taken out, moved or rewritten.
 """
 
 def _microseconds(column: str) -> str:
@@ -395,8 +399,10 @@ async def connect(path: Path | None = None) -> None:
         await _widen(table)
         await _relax(table)
 
-    for statement in (*INDEXES, *MENDS):
+    for statement in INDEXES:
         await TABLES[0].raw(statement).run()
+
+    await _mend()
 
 
 async def _widen(table: type[Table]) -> None:
@@ -448,6 +454,19 @@ async def _relax(table: type[Table]) -> None:
         await table.create_table().run()
         await table.raw(f"INSERT INTO {name} ({columns}) SELECT {columns} FROM {name}_old").run()
         await table.raw(f"DROP TABLE {name}_old").run()
+
+
+async def _mend() -> None:
+    """Rewrite the rows of a file from before the last of :data:`MENDS`, each statement once.
+
+    Every one is counted as it lands rather than all of them at the end, so a daemon
+    stopped halfway through a long file goes on from there. A file a newer skyward
+    has been through counts more than there are here, and is left at that.
+    """
+    (counted,) = await TABLES[0].raw("PRAGMA user_version").run()
+    for number, statement in enumerate(MENDS[counted["user_version"] :], counted["user_version"] + 1):
+        await TABLES[0].raw(statement).run()
+        await TABLES[0].raw(f"PRAGMA user_version = {number}").run()
 
 
 async def _retire_blobs() -> None:

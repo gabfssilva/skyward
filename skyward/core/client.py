@@ -32,6 +32,8 @@ from skyward.shared.observability import logger, notice
 from skyward.shared.version import current
 
 if TYPE_CHECKING:
+    import subprocess
+
     from litestar import Litestar
 
 logger = logger.bind(component="client")
@@ -44,7 +46,20 @@ PORT = 17590
 DEFAULT_URL = f"http://{HOST}:{PORT}"
 """Where ``sky server start`` binds, and so where a pool looks for one already up."""
 
-START_TIMEOUT = 30.0
+PROBE = httpx.Timeout(None, connect=2.0)
+"""How long finding out whether there is a daemon waits to be let in.
+
+A daemon opening its database holds its address and does not listen on it yet. Linux
+refuses a connection to it on the spot, and macOS leaves one hanging for over a minute,
+which is as long as the probe would miss that the daemon has died, or has come up.
+"""
+
+START_TIMEOUT = 120.0
+"""How long a pool waits for a daemon somebody else is starting, whose process it cannot watch."""
+
+STARTING_SECONDS = 10.0
+"""How long between one word and the next about a daemon that is up and has not answered."""
+
 POLL_SECONDS = 0.2
 
 RETRY_SECONDS = 30.0
@@ -164,7 +179,8 @@ class Client:
         that takes half a minute to be found missing.
         """
         try:
-            response = await self._send("GET", "/v1/health/live", None, JSON, None, {}, patience=0.0)
+            response = await self._http.get("/v1/health/live", timeout=PROBE)
+            response.raise_for_status()
             return msgspec.json.decode(response.content, type=LivenessResource)
         except NOT_A_DAEMON:
             return None
@@ -380,7 +396,6 @@ class Client:
         headers: dict[str, str] | None,
         query: dict[str, object],
         *,
-        patience: float = RETRY_SECONDS,
         urgent: bool = False,
     ) -> httpx.Response:
         """One request, re-sent through a daemon bounce.
@@ -389,7 +404,7 @@ class Client:
         daemon being restarted under us, and every route is safe to re-ask (see
         :data:`RETRY_SECONDS`). An HTTP refusal is an answer, and it stands.
         """
-        deadline = asyncio.get_running_loop().time() + patience
+        deadline = asyncio.get_running_loop().time() + RETRY_SECONDS
         delay = POLL_SECONDS
         http, turn = (self._control, nullcontext()) if urgent else (self._http, self._sending)
         while True:
@@ -644,26 +659,50 @@ async def dial(url: str, *, start: bool, strict: bool) -> Client:
 async def started(client: Client, url: str) -> LivenessResource:
     """Start a daemon at ``url`` and wait for it to answer.
 
-    The pid is written down only once something has answered, and only if the
-    process that was started is the one still there: two pools starting at the same
-    instant both spawn, one takes the port and the other dies of it, and a pidfile
-    naming the loser is a ``sky server stop`` that stops nothing.
+    Two pools starting at the same instant both spawn, one takes the port and the
+    other dies of it. The one whose daemon died has lost nothing: the daemon it
+    wanted is the other's, and it waits for that one.
     """
     from skyward.server import daemon
 
     host, port = address(url)
     process = daemon.spawn(host, port)
-    deadline = time.monotonic() + START_TIMEOUT
+    try:
+        return await answered(client, process)
+    except DaemonError:
+        if process.returncode != daemon.ADDRESS_TAKEN:
+            raise
 
-    while True:
+    notice("INFO", f"another process holds {url}, waiting for it to answer")
+    deadline = time.monotonic() + START_TIMEOUT
+    while time.monotonic() < deadline:
         if (live := await client.liveness()) is not None:
-            if daemon.alive(process):
-                daemon.record(process)
             return live
-        if not daemon.alive(process):
+        await asyncio.sleep(POLL_SECONDS)
+    raise DaemonError(f"the process that holds {url} did not answer within {START_TIMEOUT:.0f}s")
+
+
+async def answered(client: Client, process: subprocess.Popen[bytes]) -> LivenessResource:
+    """Wait for the daemon just started as ``process`` to answer, for as long as it is alive.
+
+    There is no moment past which a daemon that is alive has failed. It opens its
+    database before it answers, and on a file with old rows to rewrite that takes as
+    long as the file is big; ending it there only means starting over. So it is said
+    that it is still starting, and waited for, and only a process that ended is an error.
+    Breaking the wait off leaves the daemon starting, for ``sky server stop`` to end.
+    """
+    from skyward.server import daemon
+
+    began = said = time.monotonic()
+    while True:
+        ended = process.poll() is not None
+        if (live := await client.liveness()) is not None:
+            return live
+        if ended:
             raise DaemonError(f"the daemon exited without answering — see {daemon.LOG_FILE}")
-        if time.monotonic() >= deadline:
-            raise DaemonError(f"no answer from {url} within {START_TIMEOUT:.0f}s — see {daemon.LOG_FILE}")
+        if (now := time.monotonic()) - said >= STARTING_SECONDS:
+            said = now
+            notice("INFO", f"the daemon (pid {process.pid}) is still starting after {now - began:.0f}s — `sky server stop` ends it")
         await asyncio.sleep(POLL_SECONDS)
 
 

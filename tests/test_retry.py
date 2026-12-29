@@ -963,6 +963,7 @@ def describe_a_file_written_under_the_old_vocabulary() -> None:
         aged = "json_set(spec, '$.retry', json_object('safe_retries', 3, 'ambiguous_retries', 0))"
         await ComputeRow.raw(f"UPDATE computes SET spec = {aged}").run()
         await GenerationRow.raw(f"UPDATE generations SET spec = {aged}").run()
+        await ComputeRow.raw("PRAGMA user_version = 0").run()
 
         await connect(database)
 

@@ -21,21 +21,19 @@ computes, and when it stops is its owner's call.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import signal
 import time
 from pathlib import Path
 from typing import Annotated
 
-import httpx
 from cyclopts import App, Parameter
 
-from skyward.api.v1 import LivenessResource
 from skyward.cli import server_app
 from skyward.cli._client import HOST, PORT, call, resolve
 from skyward.cli._output import Output, render
-from skyward.core.client import Client
+from skyward.core.client import Client, answered
+from skyward.core.errors import DaemonError
 from skyward.server import daemon
 from skyward.shared.observability import LogLevel, notice
 
@@ -57,30 +55,9 @@ def endpoint(url: str | None, host: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
-async def probe(client: Client) -> bool:
-    """Return whether ``/v1/health/live`` answers affirmatively."""
-    try:
-        return (await client.call("GET", "/v1/health/live", LivenessResource)).live
-    except (httpx.TransportError, OSError):
-        return False
-
-
 def live(target: str) -> bool:
     """Return whether a daemon answers at ``target``."""
-    return call(probe, url=target)
-
-
-def _wait_live(target: str, timeout: float) -> bool:
-    async def watch(client: Client) -> bool:
-        deadline = time.monotonic() + timeout
-        while True:
-            if await probe(client):
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            await asyncio.sleep(POLL_SECONDS)
-
-    return call(watch, url=target)
+    return call(Client.liveness, url=target) is not None
 
 
 def _wait_exit(process: int, timeout: float) -> bool:
@@ -98,11 +75,14 @@ def start(
     host: Annotated[str, Parameter(help="Bind address")] = HOST,
     port: Annotated[int, Parameter(help="Bind port")] = PORT,
     foreground: Annotated[bool, Parameter(help="Stay attached to the terminal")] = False,
-    timeout: Annotated[float, Parameter(help="Seconds to wait for the daemon to answer")] = 30.0,
     database: Annotated[Path | None, Parameter(help="SQLite path (default: ~/.skyward/skyward.sqlite)")] = None,
     log_level: Annotated[LogLevel | None, Parameter(help="Console verbosity (the log file always takes DEBUG)")] = None,
 ) -> None:
     """Start the Skyward daemon.
+
+    A detached start returns once the daemon answers, and waits for as long as its
+    process is alive: the first one after an upgrade may have rows to rewrite, and a
+    big database takes a while. Interrupting the wait leaves the daemon starting.
 
     Parameters
     ----------
@@ -112,8 +92,6 @@ def start(
         Port to bind.
     foreground
         Run attached, ending with the terminal, instead of detaching.
-    timeout
-        How long to wait for liveness before giving up on a detached start.
     database
         The SQLite file the daemon keeps its state in.
     log_level
@@ -133,13 +111,12 @@ def start(
     daemon.forget()
     process = daemon.spawn(host, port, database, log_level)
 
-    if not _wait_live(f"http://{host}:{port}", timeout):
-        if daemon.alive(process):
-            os.kill(process, signal.SIGTERM)
-        raise SystemExit(f"no answer within {timeout:.0f}s — see {daemon.LOG_FILE}")
+    try:
+        call(lambda client: answered(client, process), url=f"http://{host}:{port}")
+    except DaemonError as died:
+        raise SystemExit(str(died)) from None
 
-    daemon.record(process)
-    print(f"http://{host}:{port} (pid {process})")
+    print(f"http://{host}:{port} (pid {process.pid})")
     for address in daemon.listening(host):
         if address != host:
             target = f"http://{address}:{port}"
@@ -192,7 +169,7 @@ def restart(
     *,
     host: Annotated[str, Parameter(help="Bind address")] = HOST,
     port: Annotated[int, Parameter(help="Bind port")] = PORT,
-    timeout: Annotated[float, Parameter(help="Seconds to wait for the old one to leave, then for the new one to answer")] = 30.0,
+    timeout: Annotated[float, Parameter(help="Seconds to wait for the old one to leave")] = 30.0,
     database: Annotated[Path | None, Parameter(help="SQLite path (default: ~/.skyward/skyward.sqlite)")] = None,
     log_level: Annotated[LogLevel | None, Parameter(help="Console verbosity (the log file always takes DEBUG)")] = None,
 ) -> None:
@@ -214,7 +191,7 @@ def restart(
     port
         Port to bind.
     timeout
-        How long to wait for the old process to leave, and then for the new one to answer.
+        How long to wait for the old process to leave. The new one is waited for as ``start`` does.
     database
         The SQLite file the daemon keeps its state in.
     log_level
@@ -226,7 +203,7 @@ def restart(
     elif live(f"http://{host}:{port}"):
         raise SystemExit(f"something answers at http://{host}:{port} and this machine recorded no pid for it — stop it where it was started")
 
-    start(host=host, port=port, timeout=timeout, database=database, log_level=log_level)
+    start(host=host, port=port, database=database, log_level=log_level)
 
 
 @server_app.command(name="status")
@@ -292,4 +269,4 @@ def set_interface(
     print(f"{interface} ({', '.join(reached) or 'no IPv4 address yet'}), from the daemon's next start: sky server restart")
 
 
-__all__ = ["endpoint", "interface_app", "live", "probe", "restart", "set_interface", "start", "status", "stop"]
+__all__ = ["endpoint", "interface_app", "live", "restart", "set_interface", "start", "status", "stop"]

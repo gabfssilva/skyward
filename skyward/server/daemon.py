@@ -11,6 +11,7 @@ already, and asking is that client's job.
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import ipaddress
 import os
@@ -35,6 +36,8 @@ WILDCARD = "0.0.0.0"
 MISSING = "the daemon needs an ASGI server: pip install 'skyward[server]'"
 STARTUP_FAILURE = 3
 """The exit status of a daemon that never came up — uvicorn's own, for a server that failed to start."""
+ADDRESS_TAKEN = 4
+"""The exit status of a daemon that found its address held, which is what losing it to another one looks like."""
 
 GRACEFUL_SECONDS = 5
 """How long a stopping daemon waits for its open connections.
@@ -79,17 +82,6 @@ def alive(process: int) -> bool:
     except PermissionError:
         return True
     return True
-
-
-def record(process: int) -> None:
-    """Write the pid down, once the daemon it names has answered.
-
-    After rather than before, because the pidfile is what ``stop`` reads: a pid
-    written by a start that then lost the port would name a dead process, and the
-    daemon that won it would be the one nobody could stop.
-    """
-    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    PID_FILE.write_text(str(process))
 
 
 def forget() -> None:
@@ -162,8 +154,22 @@ def descriptors(wanted: int = DESCRIPTORS) -> None:
         resource.setrlimit(resource.RLIMIT_NOFILE, (ceiling, hard))
 
 
-def serve(host: str, port: int, database: Path | None = None, log_level: str | None = None, access_log: bool = True) -> None:
+def serve(
+    host: str,
+    port: int,
+    database: Path | None = None,
+    log_level: str | None = None,
+    access_log: bool = True,
+    pidfile: Path | None = None,
+) -> None:
     """Run the daemon here, ending with whoever started it.
+
+    ``pidfile`` is where a detached daemon says which process ``stop`` ends. The
+    daemon writes it, because of two started at the same instant only the one that
+    got the address knows it did, and it writes it before the database is opened,
+    which can take minutes: whoever started it may be gone by then. It says so again
+    once it listens — Linux lets both bind, and refuses the second only there — and
+    takes it back if it never does.
 
     A daemon being stopped hears it before its server starts cutting connections, so
     the results being long-polled are answered — no outcome yet, ask again — instead
@@ -182,31 +188,50 @@ def serve(host: str, port: int, database: Path | None = None, log_level: str | N
     descriptors()
     standalone = daemon()
 
+    def recorded() -> None:
+        if pidfile is not None:
+            pidfile.write_text(str(os.getpid()))
+
     first, *beside = listening(host)
     try:
         sockets = [_bound(first, port)]
     except OSError as refused:
-        raise SystemExit(f"cannot listen on {first}:{port}: {refused.strerror}") from None
+        print(f"cannot listen on {first}:{port}: {refused.strerror}", file=sys.stderr)
+        raise SystemExit(ADDRESS_TAKEN if refused.errno == errno.EADDRINUSE else STARTUP_FAILURE) from None
     for address in beside:
         try:
             sockets.append(_bound(address, port))
         except OSError as refused:
             logger.warning("not listening on {}:{}: {}", address, port, refused.strerror)
+    recorded()
 
     class Server(uvicorn.Server):
+        async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+            await super().startup(sockets)
+            if self.started:
+                recorded()
+
         async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
             standalone.closing()
             await super().shutdown(sockets)
 
     server = Server(uvicorn.Config(standalone.app, host=host, port=port, timeout_graceful_shutdown=GRACEFUL_SECONDS, access_log=access_log))
-    with suppress(KeyboardInterrupt):
-        server.run(sockets)
+    try:
+        with suppress(KeyboardInterrupt):
+            server.run(sockets)
+    finally:
+        if pidfile is not None and not server.started and pidfile.read_text() == str(os.getpid()):
+            pidfile.unlink()
     if not server.started:
         raise SystemExit(STARTUP_FAILURE)
 
 
-def spawn(host: str, port: int, database: Path | None = None, log_level: str | None = None) -> int:
-    """Start a daemon in a session of its own and return its pid.
+def spawn(host: str, port: int, database: Path | None = None, log_level: str | None = None) -> subprocess.Popen[bytes]:
+    """Start a daemon in a session of its own and return its process.
+
+    The process and not its pid, because the daemon is the caller's child: one that
+    ended keeps its pid until its parent asks how, so :func:`alive` would go on
+    saying yes.
 
     Detached deliberately: a control plane that dies with the terminal — or with
     the script — that launched it is not a control plane. Its output goes to
@@ -219,8 +244,8 @@ def spawn(host: str, port: int, database: Path | None = None, log_level: str | N
 
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     log = LOG_FILE.open("ab")  # noqa: SIM115
-    process = subprocess.Popen(
-        [sys.executable, "-m", "skyward.server.daemon", host, str(port)],
+    return subprocess.Popen(
+        [sys.executable, "-m", "skyward.server.daemon", host, str(port), str(PID_FILE)],
         stdout=log,
         stderr=log,
         stdin=subprocess.DEVNULL,
@@ -228,11 +253,10 @@ def spawn(host: str, port: int, database: Path | None = None, log_level: str | N
         close_fds=True,
         env=environment(database, log_level),
     )
-    return process.pid
 
 
 def _bound(address: str, port: int) -> socket.socket:
-    """A socket bound to ``address`` as uvicorn binds one for its host: not yet listening, so refused until the app is up."""
+    """A socket bound to ``address`` as uvicorn binds one for its host: not yet listening, so nobody is let in until the app is up."""
     bound = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET)
     bound.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
@@ -244,6 +268,7 @@ def _bound(address: str, port: int) -> socket.socket:
 
 
 __all__ = [
+    "ADDRESS_TAKEN",
     "DESCRIPTORS",
     "INTERFACE_FILE",
     "LOG_FILE",
@@ -261,11 +286,10 @@ __all__ = [
     "interfaces",
     "listening",
     "pid",
-    "record",
     "serve",
     "spawn",
 ]
 
 
 if __name__ == "__main__":
-    serve(sys.argv[1], int(sys.argv[2]), access_log=False)
+    serve(sys.argv[1], int(sys.argv[2]), access_log=False, pidfile=Path(sys.argv[3]))

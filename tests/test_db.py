@@ -163,6 +163,7 @@ def describe_a_log_written_before_the_node_column() -> None:
             "INSERT INTO events (type, compute_id, payload, created_at) VALUES ('node.console', 'cmp_a', {}, '2026-01-01 00:00:00+00:00')",
             '{"type":"node.console","compute":"cmp_a","node":"nod_7","content":"printed"}',
         ).run()
+        await EventRow.raw("PRAGMA user_version = 0").run()
 
         await connect(path)
 
@@ -181,11 +182,37 @@ def describe_a_log_whose_lines_named_the_execution_as_their_task() -> None:
             "VALUES ('node.console', 'cmp_a', 'nod_7', 'exe_1', {}, '2026-01-01 00:00:00+00:00')",
             '{"type":"node.console","compute":"cmp_a","node":"nod_7","content":"printed","task":"exe_1"}',
         ).run()
+        await EventRow.raw("PRAGMA user_version = 0").run()
 
         await connect(path)
 
         (entry,) = (await EventStore().log(None, 10, task="tsk_1")).items
         assert entry.data ==ConsoleEvent(compute="cmp_a", node="nod_7", content="printed", task="tsk_1", execution="exe_1")
+
+
+def describe_the_rewrites_of_old_rows() -> None:
+    @pytest.mark.parametrize(
+        ("counted", "ran"),
+        [(0, db.MENDS), (len(db.MENDS) - 1, db.MENDS[-1:]), (len(db.MENDS), ()), (len(db.MENDS) + 1, ())],
+        ids=["a file from before all of them", "a file from before the last", "a file that had them all", "a file a newer skyward opened"],
+    )
+    async def each_runs_once_per_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: int, ran: tuple[str, ...]) -> None:
+        """Two of them read the whole event log, so one that ran on every start made the start as slow as the log is long."""
+        path = tmp_path / "skyward.sqlite"
+        await connect(path)
+        await EventRow.raw(f"PRAGMA user_version = {counted}").run()
+        statements: list[str] = []
+        statement = db._statement
+
+        def recording(connection: sqlite3.Connection, query: str, args: list[object]) -> list[object]:
+            statements.append(query)
+            return statement(connection, query, args)
+
+        monkeypatch.setattr(db, "_statement", recording)
+        await connect(path)
+
+        assert tuple(query for query in statements if query in db.MENDS) == ran
+        assert (await EventRow.raw("PRAGMA user_version").run())[0]["user_version"] == max(counted, len(db.MENDS))
 
 
 def describe_a_library_written_before_the_source_column() -> None:

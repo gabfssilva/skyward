@@ -11,6 +11,7 @@ import asyncio
 import os
 import signal
 import socket
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack
@@ -28,6 +29,7 @@ from skyward.core.client import Client, connect, located
 from skyward.core.compute import MOVES
 from skyward.core.errors import DaemonError
 from skyward.server import daemon
+from skyward.server.persistence.db import connect as opened
 from skyward.shared.schemas import ProviderCreate
 
 pytestmark = pytest.mark.local
@@ -69,14 +71,16 @@ def _local(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
 def nowhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     """A free address with nothing at it, and somewhere of its own to put a daemon.
 
-    The pidfile, the log and the database are this test's, so a daemon started
-    here is one the test can end and one that never touches ``~/.skyward``.
+    The home, the pidfile, the log and the database are this test's, so a daemon
+    started here is one the test can end, one that never touches ``~/.skyward``, and
+    one that listens on no interface this machine's owner chose for theirs.
     """
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
 
     _local(monkeypatch, f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("SKYWARD_DATABASE", str(tmp_path / "started.sqlite"))
     monkeypatch.setattr(daemon, "PID_FILE", tmp_path / "server.pid")
     monkeypatch.setattr(daemon, "LOG_FILE", tmp_path / "server.log")
@@ -113,6 +117,52 @@ def describe_a_pool_that_names_no_daemon() -> None:
             return await _answers(nowhere)
 
         assert asyncio.run(start_and_leave()), "the pool took the daemon with it"
+
+
+    @pytest.mark.timeout(60)
+    def it_shares_the_daemon_of_a_pool_starting_at_the_same_instant(nowhere: str, tmp_path: Path) -> None:
+        """Both spawn one, and the one that loses the port dies of it before the other has answered."""
+
+        async def together() -> bool:
+            await opened(tmp_path / "started.sqlite")
+            for client in await asyncio.gather(connect(None, None, strict=True), connect(None, None, strict=True)):
+                await client.close()
+            return await _answers(nowhere)
+
+        assert asyncio.run(together())
+        assert (process := daemon.pid()) and daemon.alive(process)
+
+    @pytest.mark.timeout(60)
+    def it_gives_up_on_an_address_that_something_else_holds(nowhere: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(transport, "START_TIMEOUT", 0.5)
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", int(nowhere.rpartition(":")[2])))
+
+            with pytest.raises(DaemonError, match="the process that holds"):
+                asyncio.run(connect(None, None, strict=True))
+
+        assert daemon.pid() is None, "a daemon that never had the address is not the one to stop"
+
+    @pytest.mark.timeout(60)
+    def it_starts_one_that_can_be_stopped_before_it_answers(nowhere: str, tmp_path: Path) -> None:
+        """A script interrupted while the daemon opens its database leaves it behind, and `sky server stop` has to reach it."""
+        held = sqlite3.connect(tmp_path / "started.sqlite")
+        held.execute("PRAGMA journal_mode=WAL")
+        held.execute("BEGIN IMMEDIATE")
+
+        async def interrupted() -> bool:
+            opening = asyncio.create_task(connect(None, None, strict=True))
+            while daemon.pid() is None and not opening.done():
+                await asyncio.sleep(0.05)
+            opening.cancel()
+            await asyncio.wait([opening])
+            return opening.cancelled()
+
+        try:
+            assert asyncio.run(interrupted()), "the pid was there while the pool was still waiting"
+            assert (process := daemon.pid()) and daemon.alive(process)
+        finally:
+            held.close()
 
 
 def describe_a_pool_that_names_a_daemon() -> None:

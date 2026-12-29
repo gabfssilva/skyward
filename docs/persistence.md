@@ -14,7 +14,9 @@ The directory is created with mode `0700`. Override it with `database=` on `Comp
 
 The file is opened in **WAL** mode, which is what lets a `sky.Compute` in one script and a daemon in another write to the same database without an exclusive lock. WAL is a journal mode, not a change feed — nothing reads the WAL itself. Statements wait up to 30 seconds for a write lock before reporting `database is locked`; that ceiling is the longest write the store ever holds, an offers refresh rewriting a provider's whole catalog.
 
-Tables are created on connect if absent, and a table that has gained a column since the file was written gains it on open: each model is compared against `PRAGMA table_info` and what is missing is added. There is no migration step and no schema version, which holds because a column added to a table that already has rows is always nullable — a row written before the column existed has nothing to say about it.
+Tables are created on connect if absent, and a table that has gained a column since the file was written gains it on open: each model is compared against `PRAGMA table_info` and what is missing is added. There is no migration step for that, which holds because a column added to a table that already has rows is always nullable — a row written before the column existed has nothing to say about it.
+
+What a release changed *inside* old rows is rewritten on open, once per file: `PRAGMA user_version` counts the rewrites a file has been through, and an open runs only the ones added since. The first start after an upgrade that brings one takes as long as the tables it reads are big — a minute, with tens of millions of events — and the daemon answers nothing until it is done.
 
 ## Intent and observation
 

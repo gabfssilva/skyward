@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import resource
+import signal
+import socket
+import sqlite3
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -13,6 +19,7 @@ import httpx
 import pytest
 
 from skyward.cli import server
+from skyward.core import client as transport
 from skyward.server import daemon
 from tests.conftest import serving
 
@@ -93,6 +100,62 @@ def describe_stopping_the_daemon() -> None:
         server.stop()
 
         assert recorded.signalled == [] and recorded.process is None
+
+
+def describe_a_detached_start() -> None:
+    @pytest.fixture
+    def port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+        """A free port, and a home of this test's own, so what it starts is its own to end."""
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            free = probe.getsockname()[1]
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(daemon, "RUNTIME_DIR", tmp_path)
+        monkeypatch.setattr(daemon, "PID_FILE", tmp_path / "server.pid")
+        monkeypatch.setattr(daemon, "LOG_FILE", tmp_path / "server.log")
+        monkeypatch.setattr(daemon, "INTERFACE_FILE", tmp_path / "server.interface")
+        yield free
+        if (process := daemon.pid()) and daemon.alive(process):
+            os.kill(process, signal.SIGTERM)
+
+    @pytest.mark.timeout(60)
+    def it_waits_for_one_still_opening_its_database(port: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        """The database is held by another writer, so the daemon is alive and answers nothing until it is let go."""
+        monkeypatch.setattr(transport, "STARTING_SECONDS", 0.2)
+        database = tmp_path / "skyward.sqlite"
+        held = sqlite3.connect(database, check_same_thread=False)
+        held.execute("PRAGMA journal_mode=WAL")
+        held.execute("BEGIN IMMEDIATE")
+        threading.Timer(3, held.rollback).start()
+
+        server.start(port=port, database=database)
+
+        said = capsys.readouterr()
+        assert "still starting" in said.err, "a wait that says nothing looks like a hang"
+        assert httpx.get(f"http://127.0.0.1:{port}/v1/health/live").json()["live"] is True
+        assert f"(pid {daemon.pid()})" in said.out
+
+    @pytest.mark.timeout(60)
+    def it_is_not_live_while_the_address_is_held_and_nobody_listens(port: int) -> None:
+        """What a daemon opening its database looks like: macOS leaves the connection hanging where Linux refuses it."""
+        with socket.socket() as opening:
+            opening.bind(("127.0.0.1", port))
+            began = time.monotonic()
+
+            assert server.live(f"http://127.0.0.1:{port}") is False
+            assert time.monotonic() - began < 10
+
+    @pytest.mark.timeout(60)
+    def it_fails_as_soon_as_the_process_dies(port: int, tmp_path: Path) -> None:
+        database = tmp_path / "skyward.sqlite"
+        database.write_bytes(b"not a database" * 100)
+        began = time.monotonic()
+
+        with pytest.raises(SystemExit, match="exited without answering"):
+            server.start(port=port, database=database)
+
+        assert time.monotonic() - began < 20, "a process that ended has nothing more to say"
+        assert daemon.pid() is None, "there is nothing left to stop"
 
 
 def describe_a_daemon_starting() -> None:

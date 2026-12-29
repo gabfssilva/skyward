@@ -3,8 +3,6 @@
 import importlib
 import logging
 import logging.handlers
-import os
-import signal
 import socket
 import threading
 import time
@@ -91,6 +89,7 @@ def describe_spawn() -> None:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         monkeypatch.setattr(daemon, "RUNTIME_DIR", tmp_path)
+        monkeypatch.setattr(daemon, "PID_FILE", tmp_path / "server.pid")
         monkeypatch.setattr(daemon, "LOG_FILE", tmp_path / "server.log")
         monkeypatch.setenv("HOME", str(tmp_path))
 
@@ -98,9 +97,8 @@ def describe_spawn() -> None:
         try:
             assert _answered(f"http://127.0.0.1:{port}/v1/health/live"), "the detached daemon came up"
         finally:
-            os.kill(process, signal.SIGTERM)
-            with suppress(ChildProcessError):
-                os.waitpid(process, 0)
+            process.terminate()
+            process.wait(timeout=10)
 
         assert "GET /v1/health/live" not in (tmp_path / "server.log").read_text(), "a line per request is noise in a file nothing rotates"
         assert (tmp_path / "logs" / "skyward.log").exists(), "the log file lives beside the database it is the log of"
